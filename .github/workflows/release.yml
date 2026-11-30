@@ -1,0 +1,92 @@
+name: Release
+
+# 打标签（v2.5.0 这类）或手动触发时，在 Windows 上编译并发布图形安装包。
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: 检出源码
+        uses: actions/checkout@v4
+
+      - name: 准备 Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: 读取版本
+        id: version
+        shell: powershell
+        run: |
+          $info = Get-Content .\_files\ui\project-info.json -Raw -Encoding UTF8 | ConvertFrom-Json
+          "version=$($info.version)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: 编译运行包
+        shell: powershell
+        run: |
+          python -B .\_files\scripts\build_release.py --output-dir .\release\Mason
+
+      - name: 校核运行包
+        shell: powershell
+        run: |
+          $version = '${{ steps.version.outputs.version }}'
+          $stage = '.\release\Mason'
+          foreach ($name in @('Mason.Install.exe', '_files\install-manifest.json', '_files\ui\Mason.Settings.exe', '_files\scripts\shuangpin_settings.py', '_files\rime\rime_frost.schema.yaml', '_files\weasel-0.17.4.0-installer.exe')) {
+            if (-not (Test-Path -LiteralPath (Join-Path $stage $name))) { throw "运行包缺少 $name" }
+          }
+          $manifest = Get-Content (Join-Path $stage '_files\install-manifest.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+          if ($manifest.Version -ne $version) { throw "运行清单版本 $($manifest.Version) 与项目版本 $version 不一致" }
+          if (Get-ChildItem -LiteralPath $stage -Recurse -Filter '*.cs' | Select-Object -First 1) { throw '运行包不应包含源码' }
+
+      - name: 生成安装包与校验值
+        shell: powershell
+        run: |
+          $version = '${{ steps.version.outputs.version }}'
+          $name = "Mason-$version-Windows.zip"
+          Compress-Archive -Path .\release\Mason -DestinationPath ".\$name" -CompressionLevel Optimal
+          $hash = (Get-FileHash -LiteralPath ".\$name" -Algorithm SHA256).Hash.ToLower()
+          "$hash  $name" | Out-File -FilePath .\SHA256SUMS.txt -Encoding ascii
+          "package=$name" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Get-Content .\SHA256SUMS.txt
+        id: package
+
+      - name: 上传构建产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: Mason-${{ steps.version.outputs.version }}-Windows
+          path: |
+            Mason-*-Windows.zip
+            SHA256SUMS.txt
+          retention-days: 14
+
+      - name: 发布正式版本
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.version.outputs.version }}
+          name: 麻绳输入法 Mason ${{ steps.version.outputs.version }}
+          draft: false
+          prerelease: false
+          generate_release_notes: true
+          body: |
+            麻绳输入法 Mason ${{ steps.version.outputs.version }}（Windows 安装版）。
+
+            新增「输入 → 双拼」：支持自然码、小鹤、微软、智能 ABC、拼音加加、四通六种双拼键位，
+            选择后保存并应用即可生效；双拼模式下「纠正输入错误」同样按双拼编码纠正相邻键误按。
+            双拼规则取自 Rime 官方 double-pinyin 配方，全拼编码在开启双拼后仍可继续输入。
+
+            安装：下载 `Mason-${{ steps.version.outputs.version }}-Windows.zip`，完整解压后运行
+            `Mason.Install.exe`。已有安装会沿用原路径覆盖升级，个人词库与配置保留。
+
+            运行环境：Windows 10 / 11、.NET Framework 4.8、Python 3.10 或更新版本。
+            安装包 SHA-256 见 `SHA256SUMS.txt`。
+          files: |
+            Mason-*-Windows.zip
+            SHA256SUMS.txt

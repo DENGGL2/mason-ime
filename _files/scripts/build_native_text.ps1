@@ -1,11 +1,27 @@
 ﻿param([Parameter(Mandatory=$true)][string]$PackageDir,[Parameter(Mandatory=$true)][string]$BuildDir)
 $ErrorActionPreference='Stop'
 $taskNative=Join-Path $PackageDir '_files\native'
-$taskVcRoot=Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\2022\BuildTools\VC\Tools\MSVC'
-$taskVc=(Get-ChildItem -LiteralPath $taskVcRoot -Directory | Sort-Object Name -Descending | Select-Object -First 1).FullName
+$taskVc=$null
+foreach($taskBase in @(${env:ProgramFiles(x86)},$env:ProgramFiles)){
+    foreach($taskEdition in @('BuildTools','Enterprise','Community','Professional')){
+        $taskCandidate=Join-Path $taskBase ('Microsoft Visual Studio\2022\'+$taskEdition+'\VC\Tools\MSVC')
+        if(Test-Path -LiteralPath $taskCandidate){
+            $taskVc=(Get-ChildItem -LiteralPath $taskCandidate -Directory | Sort-Object Name -Descending | Select-Object -First 1).FullName
+        }
+        if($taskVc){break}
+    }
+    if($taskVc){break}
+}
 $taskSdk=Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10'
-$taskVersion=(Get-ChildItem -LiteralPath (Join-Path $taskSdk 'Include') -Directory | Sort-Object Name -Descending | Select-Object -First 1).Name
-if(-not $taskVc -or -not $taskVersion){throw '原生标红绘制需要现有的 Visual C++ Build Tools 和 Windows SDK。'}
+$taskVersion=$null
+if(Test-Path -LiteralPath (Join-Path $taskSdk 'Include')){
+    $taskVersion=(Get-ChildItem -LiteralPath (Join-Path $taskSdk 'Include') -Directory | Sort-Object Name -Descending | Select-Object -First 1).Name
+}
+if(-not $taskVc -or -not $taskVersion){
+    # 没有 C++ 工具链时沿用仓库内已提交的 x86 / x64 组件，只跳过重编译。
+    Write-Warning '未找到 Visual C++ Build Tools 和 Windows SDK，复用仓库内的原生标红组件。'
+    exit 0
+}
 [IO.Directory]::CreateDirectory($BuildDir)|Out-Null
 $env:INCLUDE=$taskVc+'\include;'+$taskSdk+'\Include\'+$taskVersion+'\ucrt;'+$taskSdk+'\Include\'+$taskVersion+'\um;'+$taskSdk+'\Include\'+$taskVersion+'\shared'
 foreach($taskArch in @('x64','x86')){

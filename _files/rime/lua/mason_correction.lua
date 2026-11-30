@@ -1,8 +1,12 @@
 -- One adjacent QWERTY key substitution, decoded by the existing Rime dictionary.
 -- No context.input rewriting, network calls, external processes or typo learning.
+-- 支持全拼与双拼：双拼开启时按 mason_shuangpin.yaml 记录的键位表判断拼写是否完整，
+-- 纠错发生在双拼编码上，候选仍由同一个词库给出。
 local M = {}
 local marker = utf8.char(0x2063)
 local syllables
+local code_unit
+local max_length = 6
 local neighbors = {}
 local positions = {}
 for row, keys in ipairs({'qwertyuiop', 'asdfghjkl', 'zxcvbnm'}) do
@@ -24,6 +28,24 @@ for key, point in pairs(positions) do
   end)
 end
 
+local function load_shuangpin()
+  local file = io.open(rime_api.get_user_data_dir() .. '/mason_shuangpin.yaml', 'r')
+  if not file then return false end
+  local codes
+  for line in file:lines() do
+    local value = line:match('^codes%s*=%s*(.-)%s*$')
+    if value then codes = value end
+  end
+  file:close()
+  if not codes or #codes == 0 then return false end
+  local values = {}
+  for code in codes:gmatch('%S+') do values[code] = true end
+  if not values.ni then return false end
+  code_unit = values
+  max_length = 2
+  return true
+end
+
 local function load_syllables()
   if syllables then return true end
   local file = io.open(rime_api.get_user_data_dir() .. '/cn_dicts/8105.dict.yaml', 'rb')
@@ -39,17 +61,33 @@ local function load_syllables()
   return true
 end
 
-local function legal_part(input)
-  local reachable = {[0]=true}
+local function load_units()
+  -- 双拼优先：存在键位表时按双拼编码切分，否则按全拼音节切分。
+  if load_shuangpin() then return true end
+  return load_syllables()
+end
+
+local function units()
+  return code_unit or syllables
+end
+
+local function reachable(input)
+  local table_ = units()
+  local reach = {[0]=true}
   for finish = 1, #input do
-    for length = 1, math.min(6, finish) do
-      if reachable[finish - length] and syllables[input:sub(finish - length + 1, finish)] then
-        reachable[finish] = true; break
+    for length = 1, math.min(max_length, finish) do
+      if reach[finish - length] and table_[input:sub(finish - length + 1, finish)] then
+        reach[finish] = true; break
       end
     end
   end
-  return reachable[#input] == true
+  return reach
 end
+
+local function legal_part(input)
+  return reachable(input)[#input] == true
+end
+
 local function legal(input)
   if input:sub(1, 1) == "'" or input:sub(-1) == "'" or input:find("''", 1, true) then return false end
   for part in input:gmatch("[^']+") do if not legal_part(part) then return false end end
@@ -94,9 +132,54 @@ local function marked_preedit(input, corrected_preedit, position)
   return table.concat(result)
 end
 
+-- 双拼：编码与全拼字母数不同。先按编码切分音节，找到出错编码所在音节，
+-- 再把标记放在全拼显示中该音节的首字母之前。
+local function segmentation(input)
+  local reach = reachable(input)
+  if not reach[#input] then return nil end
+  local spans, index = {}, #input
+  while index > 0 do
+    local length = nil
+    for candidate = 1, math.min(max_length, index) do
+      if reach[index - candidate] and units()[input:sub(index - candidate + 1, index)] then
+        length = candidate; break
+      end
+    end
+    if not length then return nil end
+    table.insert(spans, 1, {index - length + 1, index})
+    index = index - length
+  end
+  return spans
+end
+
+local function marked_preedit_shuangpin(input, corrected_preedit, position)
+  local spans = segmentation(input)
+  if not spans then return corrected_preedit end
+  local target = 1
+  for index, span in ipairs(spans) do
+    if position >= span[1] and position <= span[2] then target = index; break end
+  end
+  local group, seen = 0, false
+  for cursor = 1, #corrected_preedit do
+    local byte = corrected_preedit:sub(cursor, cursor)
+    if byte:match('[a-z]') then
+      if not seen then
+        group = group + 1
+        seen = true
+        if group == target then
+          return corrected_preedit:sub(1, cursor - 1) .. marker .. corrected_preedit:sub(cursor)
+        end
+      end
+    else
+      seen = false
+    end
+  end
+  return corrected_preedit
+end
+
 function M.init(env)
   env.enabled = env.engine.schema.config:get_bool('mason_correction/enabled') == true
-  if not env.enabled or not load_syllables() then env.enabled = false; return end
+  if not env.enabled or not load_units() then env.enabled = false; return end
   local function component(namespace, kind)
     return Component.Translator(env.engine, env.engine.schema, namespace, kind)
   end
@@ -119,6 +202,7 @@ local function suggestions(input, segment, env)
   -- matches are valid without a score threshold; arbitrary sentences are not.
   if exact(env.original, input, segment) or exact(env.custom, input, segment, 90)
       or exact(env.english, input, segment, .65) then return {} end
+  local mark = code_unit and marked_preedit_shuangpin or marked_preedit
   local variants = {}
   for position = 1, #input do
     local original = input:sub(position, position)
@@ -145,7 +229,7 @@ local function suggestions(input, segment, env)
           local score = 1.05 + math.min(.1, math.log(1 + frequency * 10000000) * .01) - variant.distance * .015
           best_frequency = math.max(best_frequency, frequency)
           group[#group + 1] = {text=cand.text, quality=score, corrected=variant.input,
-            preedit=marked_preedit(input, cand.preedit or variant.input, variant.position),
+            preedit=mark(input, cand.preedit or variant.input, variant.position),
             position=variant.position, distance=variant.distance}
         end
         count = count + 1
@@ -168,7 +252,8 @@ end
 function M.func(input, segment, env)
   if not env.enabled or env.engine.context:get_option('ascii_mode') or segment.start ~= 0
       or not segment:has_tag('abc') or #input < 3 or #input > 32
-      or not input:match("^[a-z']+$") or input:sub(1, 1) == 'v' or input:sub(-1) == "'" then return end
+      or not input:match("^[a-z';]+$") or (not code_unit and input:sub(1, 1) == 'v')
+      or input:sub(-1) == "'" then return end
   if env.cache_input ~= input then
     local ok, result = pcall(suggestions, input, segment, env)
     env.cache_input, env.cache = input, ok and result or {}

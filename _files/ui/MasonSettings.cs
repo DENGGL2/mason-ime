@@ -321,7 +321,7 @@ namespace Mason {
     private readonly string[] dark={"#89AAFF","#B7A0FF","#83D6BC","#D0D0D0"};
     private readonly Backend backend;
     private readonly string[] arguments;
-    private Dictionary<string,object> cfg=new Dictionary<string,object>{{"scheme","mini_graphite_light"},{"ui_theme","system"},{"radius",10},{"fontsize",14},{"horizontal",false},{"custom_bg","#FFFFFF"},{"custom_fg","#1C2434"},{"custom_hl","#2563EB"}};
+    private Dictionary<string,object> cfg=new Dictionary<string,object>{{"scheme","mini_graphite_light"},{"ui_theme","system"},{"radius",10},{"fontsize",14},{"horizontal",false},{"custom_bg","#FFFFFF"},{"custom_fg","#1C2434"},{"custom_hl","#2563EB"},{"shuangpin_enabled",false},{"shuangpin_scheme","natural"}};
     private Grid root,frame,overlay;
     private StackPanel list;
     private ScrollViewer scroll;
@@ -337,7 +337,8 @@ namespace Mason {
     private List<SettingsButton> modes=new List<SettingsButton>();
     private Canvas preview;
     private string appDir="",programDir="",logDir="",backupDir="";
-    private SettingsSwitch fuzzySwitch,correctionSwitch,learningSwitch;
+    private SettingsSwitch fuzzySwitch,correctionSwitch,learningSwitch,shuangpinSwitch;
+    private readonly List<SettingsButton> shuangpinChoices=new List<SettingsButton>();
     private string page="appearance",rimeDir="",weaselDir="",updateStatus="尚未检查词库更新";
     private string statusText="正在读取设置…";
     private bool ready=false;
@@ -465,7 +466,7 @@ namespace Mason {
       fadeBottom.Opacity=1;
     }
     private void BuildPage() {
-      list.Children.Clear();PruneButtons();preview=null;updateLabel=null;updateButton=null;fuzzySwitch=null;correctionSwitch=null;learningSwitch=null;modes.Clear();
+      list.Children.Clear();PruneButtons();preview=null;updateLabel=null;updateButton=null;fuzzySwitch=null;correctionSwitch=null;learningSwitch=null;shuangpinSwitch=null;shuangpinChoices.Clear();modes.Clear();
       title.Text=page=="appearance"?"外观":page=="maintenance"?"输入":"使用指南";
       footerRegion.Visibility=page=="guide"?Visibility.Collapsed:Visibility.Visible;
       scroll.Resources["RimeScrollTrackMargin"]=new Thickness(0,TitleAreaHeight+4,0,page=="guide"?4:ActionAreaHeight+4);
@@ -562,6 +563,30 @@ namespace Mason {
       new[]{"ian_iang","ian ↔ iang","韵母"},new[]{"uan_uang","uan ↔ uang","韵母"}
     };
     private bool Fuzzy(string key){object value;return cfg.TryGetValue(key,out value) && value is bool && (bool)value;}
+    private static readonly string[][] ShuangpinOptions={
+      new[]{"natural","自然码"},new[]{"flypy","小鹤"},new[]{"mspy","微软"},new[]{"abc","智能ABC"},
+      new[]{"pyjj","拼音加加"},new[]{"st","四通"}
+    };
+    private string ShuangpinScheme(){string value=Convert.ToString(cfg.ContainsKey("shuangpin_scheme")?cfg["shuangpin_scheme"]:"natural").ToLowerInvariant();return ShuangpinOptions.Any(option=>option[0]==value)?value:"natural";}
+    private bool Shuangpin(){object value;return cfg.TryGetValue("shuangpin_enabled",out value) && value is bool && (bool)value;}
+    private void BuildShuangpin(){
+      var heading=new DockPanel {Margin=new Thickness(0,0,0,8)};
+      var title=Text("双拼",20,"text");title.FontWeight=FontWeights.Bold;
+      bool enabled=Shuangpin();shuangpinSwitch=new SettingsSwitch(this,enabled,"双拼");
+      DockPanel.SetDock(shuangpinSwitch,Dock.Right);heading.Children.Add(shuangpinSwitch);heading.Children.Add(title);list.Children.Add(heading);
+      var content=new StackPanel();
+      content.Children.Add(Text("开启后按所选方案输入两码一音节，全拼编码同时保留；纠错会按双拼编码判断误按。",14,"muted"));
+      var caption=Text("方案",12,"muted");caption.Margin=new Thickness(0,14,0,10);content.Children.Add(caption);
+      var choices=new WrapPanel();content.Children.Add(choices);
+      foreach(var option in ShuangpinOptions){
+        string key=option[0];
+        var choice=Btn(option[1],delegate{if(Busy)return;if(shuangpinSwitch.IsChecked!=true)return;cfg["shuangpin_scheme"]=key;foreach(var other in shuangpinChoices)other.SetSelected(Convert.ToString(cfg["shuangpin_scheme"])==Convert.ToString(((SettingsButton)other).Tag));Changed();},110,"secondary",null,ShuangpinScheme()==key,40);
+        choice.Tag=key;choice.Margin=new Thickness(0,0,10,10);choice.IsEnabled=enabled;shuangpinChoices.Add(choice);AutomationProperties.SetName(choice,"双拼 "+option[1]);choices.Children.Add(choice);
+      }
+      RoutedEventHandler changed=delegate{if(Busy)return;cfg["shuangpin_enabled"]=shuangpinSwitch.IsChecked==true;foreach(var choice in shuangpinChoices)choice.IsEnabled=shuangpinSwitch.IsChecked==true;Changed();};
+      shuangpinSwitch.Checked+=changed;shuangpinSwitch.Unchecked+=changed;
+      list.Children.Add(new Border {Background=BrushOf("surface"),BorderBrush=BrushOf("line"),BorderThickness=new Thickness(1),CornerRadius=new CornerRadius(20),Padding=new Thickness(18),Margin=new Thickness(0,0,0,16),Child=content});
+    }
     private void BuildFuzzy(){
       var heading=new DockPanel {Margin=new Thickness(0,0,0,8)};
       var title=Text("模糊音",20,"text");title.FontWeight=FontWeights.Bold;
@@ -607,7 +632,7 @@ namespace Mason {
       correctionSwitch.Checked+=changed;correctionSwitch.Unchecked+=changed;
     }
     private void BuildMaintenance(){
-      BuildFuzzy();BuildCorrection();
+      BuildShuangpin();BuildFuzzy();BuildCorrection();
       Section("词库",6);
       var location=Card("词库");var content=(StackPanel)location.Child;content.Children.Clear();
       updateLabel=Text(updateStatus,14,"muted");updateLabel.Margin=new Thickness(0,0,0,14);content.Children.Add(updateLabel);
@@ -689,7 +714,7 @@ namespace Mason {
     private void Theme(string value){if(Busy || ThemeMode==value)return;cfg["ui_theme"]=value;systemDark=ReadSystemDark();foreach(string name in palettes)if(Convert.ToString(cfg["scheme"]).StartsWith("mini_"+name+"_")){cfg["scheme"]="mini_"+name+"_"+(IsDark?"dark":"light");break;}ApplyTheme(true);double offset=scroll.VerticalOffset;Changed();BuildPage();Dispatcher.BeginInvoke(new Action(delegate{scroll.ScrollToVerticalOffset(offset);}));}
     private void ApplyTheme(bool animate){foreach(var pair in brushes)if(animate)Motion.Color(pair.Value,ColorOf(pair.Key),Motion.ThemeMs,null);else pair.Value.Color=ColorOf(pair.Key);UpdateScrollColors();if(systemButton!=null)systemButton.Selected=ThemeMode=="system";if(lightButton!=null)lightButton.Selected=ThemeMode=="light";if(darkButton!=null)darkButton.Selected=ThemeMode=="dark";foreach(var button in Buttons)button.ApplyColors(animate,Motion.ThemeMs,null);SetNativeTheme();}
     private void Changed(){SetStatus("");}
-    private void Reset(){if(Busy)return;if(page=="maintenance"){cfg["fuzzy_enabled"]=false;cfg["correction_enabled"]=true;cfg["learning_flexible"]=false;foreach(var option in FuzzyOptions)cfg["fuzzy_"+option[0]]=false;}else{cfg["scheme"]="mini_graphite_"+(IsDark?"dark":"light");cfg["radius"]=10;cfg["fontsize"]=14;cfg["horizontal"]=false;}Changed();BuildPage();scroll.ScrollToTop();}
+    private void Reset(){if(Busy)return;if(page=="maintenance"){cfg["fuzzy_enabled"]=false;cfg["correction_enabled"]=true;cfg["learning_flexible"]=false;cfg["shuangpin_enabled"]=false;cfg["shuangpin_scheme"]="natural";foreach(var option in FuzzyOptions)cfg["fuzzy_"+option[0]]=false;}else{cfg["scheme"]="mini_graphite_"+(IsDark?"dark":"light");cfg["radius"]=10;cfg["fontsize"]=14;cfg["horizontal"]=false;}Changed();BuildPage();scroll.ScrollToTop();}
     private void SetStatus(string message){statusText=message;status.Text=message;}
     private async Task Initialize(){
       string failure=null;
@@ -709,14 +734,14 @@ namespace Mason {
     private async Task UpdateDictionary(){if(!await RequireInstalled())return;await RunJob("update",null,"正在检查最新词库…",true);}
     private async Task<bool> RunJob(string action,object payload,string pending,bool notify){
       if(Busy)return false;if(!Installed()){await Info("提示","请先安装麻绳输入法。");return false;}
-      Busy=true;SetStatus(pending);saveButton.IsEnabled=false;resetButton.IsEnabled=false;if(updateButton!=null)updateButton.IsEnabled=false;if(fuzzySwitch!=null)fuzzySwitch.IsEnabled=false;if(correctionSwitch!=null)correctionSwitch.IsEnabled=false;if(learningSwitch!=null)learningSwitch.IsEnabled=false;
+      Busy=true;SetStatus(pending);saveButton.IsEnabled=false;resetButton.IsEnabled=false;if(updateButton!=null)updateButton.IsEnabled=false;if(fuzzySwitch!=null)fuzzySwitch.IsEnabled=false;if(correctionSwitch!=null)correctionSwitch.IsEnabled=false;if(learningSwitch!=null)learningSwitch.IsEnabled=false;if(shuangpinSwitch!=null)shuangpinSwitch.IsEnabled=false;
       bool ok=false;string message=null;
       try{var result=await backend.Run(action,payload,delegate(string progressMessage){Dispatcher.BeginInvoke(new Action(delegate{SetStatus(progressMessage);if(updateLabel!=null)updateLabel.Text=progressMessage;}));});
         ok=Convert.ToBoolean(result["ok"]);message=Convert.ToString(result["message"]);Busy=false;
         if(ok && result.ContainsKey("data"))LoadData((Dictionary<string,object>)result["data"],false);
         SetStatus(message.Replace("\n"," · "));
       }catch(Exception error){Busy=false;SetStatus("操作未完成");message=error.Message;}
-      finally{Busy=false;saveButton.IsEnabled=true;resetButton.IsEnabled=true;if(updateButton!=null)updateButton.IsEnabled=true;if(fuzzySwitch!=null)fuzzySwitch.IsEnabled=true;if(correctionSwitch!=null)correctionSwitch.IsEnabled=true;if(learningSwitch!=null)learningSwitch.IsEnabled=true;}
+      finally{Busy=false;saveButton.IsEnabled=true;resetButton.IsEnabled=true;if(updateButton!=null)updateButton.IsEnabled=true;if(fuzzySwitch!=null)fuzzySwitch.IsEnabled=true;if(correctionSwitch!=null)correctionSwitch.IsEnabled=true;if(learningSwitch!=null)learningSwitch.IsEnabled=true;if(shuangpinSwitch!=null)shuangpinSwitch.IsEnabled=true;}
       if(action=="update" && !ok && updateLabel!=null)updateLabel.Text=message;
       if(!ok || notify)await Info(action=="update"?"词库更新":"提示",message);
       return ok;

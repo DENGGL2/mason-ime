@@ -1,4 +1,4 @@
-from pathlib import Path
+﻿from pathlib import Path
 import hashlib
 import json
 import shutil
@@ -34,7 +34,8 @@ ui_names = {
     "Mason.NativeTools.dll", "Mason.ico", "default-appearance.yaml", "project-info.json"
 }
 script_names = {
-    "settings_backend.py", "settings_core.py", "mason_paths.py", "fuzzy_settings.py", "correction_settings.py", "dictionary_updater.py",
+    "settings_backend.py", "settings_core.py", "mason_paths.py", "fuzzy_settings.py", "shuangpin_settings.py",
+    "correction_settings.py", "dictionary_updater.py",
     "github_updates.py", "application_updater.py", "update_state.py", "windows_notifications.py", "mason_notify.ps1",
     "_migrate_layout.ps1", "_settings_entry.ps1", "_menu_protocol.ps1", "_apply_ui.ps1", "_tray_menu.ps1",
     "_native_ui.ps1", "_brand_windows.ps1", "_refresh_taskbar.ps1"

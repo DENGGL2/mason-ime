@@ -12,6 +12,7 @@ Mason 在 Rime / 小狼毫引擎和白霜拼音方案之上定制 Windows 界面
 | librime-lua | 引擎中的 Lua 扩展支持 | [hchunhui/librime-lua](https://github.com/hchunhui/librime-lua) |
 | 白霜拼音（rime-frost） | 默认拼音方案、词库与部分 Lua 功能 | [gaboolic/rime-frost](https://github.com/gaboolic/rime-frost)；许可保留于 [_files/rime/LICENSE](_files/rime/LICENSE) |
 | 雾凇拼音（rime-ice） | 白霜拼音的上游方案与词库基础 | [iDvel/rime-ice](https://github.com/iDvel/rime-ice) |
+| Rime double-pinyin | 自然码、小鹤、微软、智能 ABC、拼音加加、四通双拼的 `speller/algebra` 与 `preedit_format` 规则 | [rime/rime-double-pinyin](https://github.com/rime/rime-double-pinyin) |
 | librime-cloud | 云候选及 HTTP/Lua 扩展 | [hchunhui/librime-cloud](https://github.com/hchunhui/librime-cloud) |
 | OpenCC | 简繁、地域字形及其他转换 | [BYVoid/OpenCC](https://github.com/BYVoid/OpenCC) |
 | WinSparkle | 上游 Windows 引擎附带的更新组件；Mason 设置中的版本检查使用 GitHub Releases API | [vslavik/winsparkle](https://github.com/vslavik/winsparkle) |

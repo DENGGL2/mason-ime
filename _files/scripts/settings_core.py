@@ -16,6 +16,7 @@ import uuid
 import winreg
 import fuzzy_settings
 import correction_settings
+import shuangpin_settings
 import mason_paths
 
 APP_TITLE = "麻绳输入法 · 设置"
@@ -60,6 +61,7 @@ DEFAULT_CONFIG = dict(scheme="mini_graphite_light", ui_theme="system", radius=10
                       custom_fg="#1C2434", custom_hl="#2563EB")
 DEFAULT_CONFIG.update(fuzzy_settings.DEFAULTS)
 DEFAULT_CONFIG.update(correction_settings.DEFAULTS)
+DEFAULT_CONFIG.update(shuangpin_settings.DEFAULTS)
 
 
 def get_rime_dir():
@@ -280,6 +282,7 @@ def save_config(rime_dir, cfg):
     fuzzy_existing = fuzzy_path.read_text(encoding="utf-8-sig") if fuzzy_path.exists() else ""
     fuzzy_value = fuzzy_settings.build_yaml(fuzzy_existing, cfg)
     fuzzy_value = correction_settings.build_yaml(fuzzy_value, cfg)
+    fuzzy_value = shuangpin_settings.build_yaml(fuzzy_value, cfg)
     # Validate both merges before changing either file. Every changed original is backed up.
     if fuzzy_value != fuzzy_existing:
         if fuzzy_path.exists():
@@ -288,6 +291,7 @@ def save_config(rime_dir, cfg):
         fuzzy_temp = fuzzy_path.with_name(".mason-fuzzy-write-" + uuid.uuid4().hex + ".yaml")
         fuzzy_temp.write_text(fuzzy_value, encoding="utf-8", newline="\n")
         os.replace(fuzzy_temp, fuzzy_path)
+    shuangpin_settings.write_sidecar(rime_dir, cfg)
     if value == existing:
         return str(path)
     if value != existing and path.exists():

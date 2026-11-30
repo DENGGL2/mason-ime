@@ -134,7 +134,9 @@ def build_yaml(existing, cfg):
         starts = [len(lines) - 1]
     patch = starts[0]
     stop = patch + 1
-    while stop < len(lines) and (not lines[stop].strip() or lines[stop].startswith((" ", "#"))):
+    # 只有缩进内容属于 patch 块；顶格注释（如其它工具的 begin 标记）不能算进来，
+    # 否则重写时会把后面的补丁整段搬到前面，破坏 patch 的结构。
+    while stop < len(lines) and (not lines[stop].strip() or lines[stop].startswith(" ")):
         stop += 1
     entry_re = re.compile(r"^( +)(?:\"speller/algebra/\+\"|'speller/algebra/\+'|speller/algebra/\+)\s*:\s*(.*)$")
     entries = [(i, entry_re.match(lines[i])) for i in range(patch + 1, stop) if entry_re.match(lines[i])]

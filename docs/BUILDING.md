@@ -24,6 +24,14 @@ python -B .\_files\scripts\build_release.py --output-dir .\release\Mason
 
 如果托管程序和原生组件已经编译好，可以传入 `--no-build` 仅生成运行目录。
 
+## 双拼方案
+
+输入页的“双拼”会改写用户目录 `rime_frost.custom.yaml` 的 `speller/algebra/+` 与 `translator/preedit_format`，并写入 `mason_shuangpin.yaml`（方案名与合法双拼码表，供 `_files/rime/lua/mason_correction.lua` 判断拼写是否完整）。
+
+规则来自 Rime 官方 [double-pinyin](https://github.com/rime/rime-double-pinyin)：自然码、小鹤、微软、智能 ABC、拼音加加、四通。切换方案只替换本工具写入的托管块，个人已有补丁、模糊音组合与纠错开关保持原样；关闭双拼时移除托管块，全拼恢复默认。
+
+验证方式：`_files/scripts/shuangpin_settings.py` 的 `codes_text()` 由同一套规则折叠出全部合法双拼码，可在装有 librime 的环境用 `rime_deployer` 部署后逐码回查候选，六个方案的全部码位都应与全拼音节一一对应。
+
 ## 简拼与学习回归
 
 已有 Mason 安装时，可使用安装中的 Rime DLL 运行隔离测试；`--program` 指向包含 `rime.dll` 的程序目录：
@@ -71,5 +79,15 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\_files\scripts\build_n
 匿名 API 额度耗尽时，后端读取同一仓库 `/releases/latest` 的官方稳定版跳转地址作为备用检查，不需要访问令牌。
 
 未发布到 Release 的源码修改不会被版本检查识别。发布新版时，应同时更新项目版本、程序版本信息和运行清单，并发布相应正式标签及安装包。
+
+## 用 GitHub Actions 发布
+
+推送 `v*` 标签或手动运行 `Release` 工作流即可在 `windows-latest` 上完成编译、打包与发布：
+
+```text
+Actions → Release → Run workflow
+```
+
+工作流依次执行 `build_release.py`（原生组件缺失时复用仓库内的 x86 / x64 DLL）、校核运行清单、压缩 `Mason-<版本>-Windows.zip`、生成 `SHA256SUMS.txt`，再用 `softprops/action-gh-release` 发布正式版本。产物是可安装的图形安装包，不是便携目录。
 
 含中文的 PowerShell 脚本使用带 BOM 的 UTF-8 编码，以兼容 Windows PowerShell 5.1。上游组件的原始许可与来源说明保留于相应目录及 `THIRD_PARTY_NOTICES.md`。
