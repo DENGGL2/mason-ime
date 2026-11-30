@@ -456,6 +456,8 @@ xform/([nl])v/$1ü/
 SCHEME_ORDER = ["natural", "flypy", "mspy", "abc", "pyjj", "st"]
 DEFAULTS = dict(shuangpin_enabled=False, shuangpin_scheme="natural")
 
+META_BEGIN = "# mason-shuangpin-meta begin"
+META_END = "# mason-shuangpin-meta end"
 PREEDIT_BEGIN = "# mason-shuangpin-preedit begin"
 PREEDIT_END = "# mason-shuangpin-preedit end"
 RIME_DIR = Path(__file__).resolve().parent.parent / "rime"
@@ -664,14 +666,60 @@ def build_yaml(existing, cfg):
     validate(cfg)
     enabled = bool(cfg.get("shuangpin_enabled", False))
     scheme = normalize(cfg)
-    owned = META in existing or BEGIN in existing or PREEDIT_BEGIN in existing
+    owned = META in existing or BEGIN in existing or PREEDIT_BEGIN in existing or META_BEGIN in existing
     if not enabled and not owned:
         return existing
     lines = [line for line in existing.splitlines() if not line.startswith(META)]
     lines = _merge_list(lines, existing, "speller/algebra/+", BEGIN, END, rules_for(cfg))
     lines = _merge_list(lines, existing, "translator/preedit_format", PREEDIT_BEGIN, PREEDIT_END, preedit_for(cfg))
+    lines = _merge_meta(lines, existing, enabled)
     metadata = json.dumps(dict(enabled=enabled, scheme=scheme), ensure_ascii=False, separators=(",", ":"))
     return "\n".join([META + metadata] + lines).rstrip() + "\n"
+
+
+# 双拼码是 1-2 个小写字母：部件拆字（u）与计算器（v）的前缀会和拼音键位冲突，
+# 开启双拼时改成双写前缀，关闭时整块移除，恢复全拼的原有前缀。
+CONFLICT_KEYS = (
+    ("radical_lookup/prefix", '"uu"'),
+    ("recognizer/patterns/radical_lookup", '"^uu[a-z]+$"'),
+    ("calculator/trigger", '"VV"'),
+    ("recognizer/patterns/calculator", '"[Vv]{2}.*$"'),
+)
+
+
+def _merge_meta(lines, existing, enabled):
+    patch = _patch_index(lines, existing)
+    stop = _entry_body(lines, patch, len(lines))
+    lines = _strip_meta(lines, patch, stop)
+    stop = _entry_body(lines, patch, len(lines))
+    if not enabled:
+        return lines
+    indent = "  "
+    block = [indent + META_BEGIN]
+    block += [indent + key + ": " + value for key, value in CONFLICT_KEYS]
+    block += [indent + META_END]
+    lines[stop:stop] = block
+    return lines
+
+
+def _strip_meta(lines, start, stop):
+    while True:
+        found = None
+        for index in range(start, stop):
+            if lines[index].strip() == META_BEGIN:
+                found = index
+                break
+        if found is None:
+            return lines
+        closing = None
+        for index in range(found + 1, stop):
+            if lines[index].strip() == META_END:
+                closing = index
+                break
+        if closing is None:
+            raise ValueError("双拼标记未闭合，原配置已保留。")
+        del lines[found:closing + 1]
+        stop -= closing + 1 - found
 
 
 SIDECAR = "mason_shuangpin.yaml"

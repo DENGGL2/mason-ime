@@ -202,7 +202,11 @@ local function suggestions(input, segment, env)
   -- matches are valid without a score threshold; arbitrary sentences are not.
   if exact(env.original, input, segment) or exact(env.custom, input, segment, 90)
       or exact(env.english, input, segment, .65) then return {} end
-  local mark = code_unit and marked_preedit_shuangpin or marked_preedit
+  -- 双拼按纠正后的编码定位音节；全拼保持原有按输入字母定位的行为。
+  local function marked(original, corrected, preedit, position)
+    if code_unit then return marked_preedit_shuangpin(corrected, preedit, position) end
+    return marked_preedit(original, preedit, position)
+  end
   local variants = {}
   for position = 1, #input do
     local original = input:sub(position, position)
@@ -229,7 +233,7 @@ local function suggestions(input, segment, env)
           local score = 1.05 + math.min(.1, math.log(1 + frequency * 10000000) * .01) - variant.distance * .015
           best_frequency = math.max(best_frequency, frequency)
           group[#group + 1] = {text=cand.text, quality=score, corrected=variant.input,
-            preedit=mark(input, cand.preedit or variant.input, variant.position),
+            preedit=marked(input, variant.input, cand.preedit or variant.input, variant.position),
             position=variant.position, distance=variant.distance}
         end
         count = count + 1
