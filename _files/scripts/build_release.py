@@ -17,6 +17,17 @@ stage = Path(args.output_dir).resolve()
 if stage.exists():
     raise RuntimeError("Output directory already exists; preserve it and choose a new path.")
 version = json.loads((development / "_files/ui/project-info.json").read_text(encoding="utf-8-sig"))["version"]
+# 安装器、设置程序和运行清单共用同一个版本号：程序里写死的版本必须与项目版本一致，
+# 否则安装包会在“检查安装材料”这一步判定清单无效，无法继续安装。
+core = (development / "_files/ui/MasonInstallCore.cs").read_text(encoding="utf-8-sig")
+if 'ProductVersion="' + version + '"' not in core:
+    raise RuntimeError("安装器 ProductVersion 与项目版本 " + version + " 不一致。")
+assembly = version + ".0"
+for name in ("MasonInstall.cs", "MasonInstallCore.cs", "MasonSettings.cs", "MasonDeployer.cs", "MasonServer.cs",
+             "MasonInputSetup.cs", "MasonTray.cs", "MasonNativeCompatibility.cs", "MasonNativeToolsInfo.cs"):
+    text = (development / "_files/ui" / name).read_text(encoding="utf-8-sig")
+    if 'AssemblyVersion("' + assembly + '")' not in text:
+        raise RuntimeError(name + " 的程序集版本不是 " + assembly + "。")
 if not args.no_build:
     powershell = Path(os.environ["WINDIR"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
     subprocess.run([str(powershell), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
