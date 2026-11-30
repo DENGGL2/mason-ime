@@ -1,4 +1,4 @@
-# 麻绳输入法 Mason · 开源与第三方说明
+# Mason输入法 · 开源与第三方说明
 
 Mason 采用 [GNU General Public License v3.0](LICENSE)（GPL-3.0）。
 项目地址：<https://github.com/DENGGL2/mason-ime>。

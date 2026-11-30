@@ -1,4 +1,4 @@
-# 麻绳输入法 · Mason
+# Mason输入法
 
 面向 Windows 的拼音输入法，在 **Rime / 小狼毫** 引擎和 **白霜拼音** 方案上定制，加入现代设置界面、图形安装器和精简的系统菜单。
 
@@ -27,18 +27,15 @@
 
 使用环境：**Windows 10 / 11、.NET Framework 4.8、Python 3.10 或更新版本**。设置后端使用 Python 标准库；运行包不内置 Python。引擎优先从包内安装，缺失时再联网下载。
 
-2.4.9 起，“检查更新”发现新版会提供“立即更新”和“取消”，在窗口内完成下载和校验，再沿用现有路径覆盖升级。GitHub 匿名 API 额度用完时，自动读取官方发布页获取版本与校验值。详细流程、红点规则和验证说明见 [更新流程](docs/updates.md)。云候选和在线更新需要联网。
+“检查更新”发现新版时会提供“立即更新”和“取消”，并在窗口内完成下载和校验，再沿用现有路径覆盖升级。GitHub 匿名 API 额度用完时，自动读取官方发布页获取版本与校验值。详细流程、红点规则和验证说明见 [更新流程](docs/updates.md)。云候选和在线更新需要联网。
 
 ## 设置界面截图
 
-外观和关于页面截图保留 2.4.9 版本，输入页面另附 2.4.11 输入内容截图；它们用于展示窗口布局和输入设置。
+以下展示 Mason 2.4.11 输入设置页的浅色和深色界面。
 
 | 页面 | 浅色 | 深色 |
 | --- | --- | --- |
-| 外观（2.4.9） | <img src="docs/screenshots/appearance-light.png" alt="外观设置浅色" width="450"> | <img src="docs/screenshots/appearance-dark.png" alt="外观设置深色" width="450"> |
-| 输入（2.4.11） | <img src="docs/screenshots/input-content-2.4.11-light.png" alt="输入设置浅色" width="450"> | <img src="docs/screenshots/input-content-2.4.11-dark.png" alt="输入设置深色" width="450"> |
-| 关于（2.4.9） | <img src="docs/screenshots/guide-light.png" alt="关于页面浅色" width="450"> | <img src="docs/screenshots/guide-dark.png" alt="关于页面深色" width="450"> |
-
+| 输入设置 | <img src="docs/screenshots/input-content-2.4.11-light.png" alt="Mason输入设置浅色" width="450"> | <img src="docs/screenshots/input-content-2.4.11-dark.png" alt="Mason输入设置深色" width="450"> |
 ## 更新流程效果
 
 以下为隔离验证中的红点和窗口内更新流程，2.4.10 与词库 1.0.6 为模拟更新数据。真实运行会读取正式发布版本。
