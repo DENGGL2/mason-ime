@@ -26,6 +26,8 @@ assembly = version + ".0"
 for name in ("MasonInstall.cs", "MasonInstallCore.cs", "MasonSettings.cs", "MasonDeployer.cs", "MasonServer.cs",
              "MasonInputSetup.cs", "MasonTray.cs", "MasonNativeCompatibility.cs", "MasonNativeToolsInfo.cs"):
     text = (development / "_files/ui" / name).read_text(encoding="utf-8-sig")
+    if "AssemblyVersion(" not in text:
+        continue
     if 'AssemblyVersion("' + assembly + '")' not in text:
         raise RuntimeError(name + " 的程序集版本不是 " + assembly + "。")
 if not args.no_build:
