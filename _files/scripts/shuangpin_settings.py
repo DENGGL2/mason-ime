@@ -495,10 +495,17 @@ def load(text):
     return cfg
 
 
+# 词库里存在「嗯 n」「呣 m」「唔 ng」这类单字母全拼音节，折叠后就是单字母双拼码。
+# Rime 会把单字母输入当成完整音节而不再向后补全，最后一个字只打声母就出不来词组；
+# 这里把单字母码折叠成两码，配合 translator/enable_completion，
+# uil 就能出「实力」，单打 l 也能出「了 来 里」。
+SINGLE_LETTER_FOLD = "xform/^([a-z])$/$1$1/"
+
+
 def rules_for(cfg):
     if not cfg.get("shuangpin_enabled", False):
         return []
-    return list(SCHEMES[normalize(cfg)]["algebra"])
+    return list(SCHEMES[normalize(cfg)]["algebra"]) + [SINGLE_LETTER_FOLD]
 
 
 def preedit_for(cfg):
@@ -665,6 +672,7 @@ def _merge_list(lines, existing, key, begin, end, items):
 OWNED_KEYS = {
     "speller/algebra", "speller/algebra/+", "translator/preedit_format",
     "mason_correction/enabled", "mason_learning/flexible",
+    "translator/enable_completion",
     "radical_lookup/prefix", "recognizer/patterns/radical_lookup",
     "calculator/trigger", "recognizer/patterns/calculator",
 }
@@ -794,6 +802,8 @@ def build_yaml(existing, cfg):
 # 双拼码是 1-2 个小写字母：部件拆字（u）与计算器（v）的前缀会和拼音键位冲突，
 # 开启双拼时改成双写前缀，关闭时整块移除，恢复全拼的原有前缀。
 CONFLICT_KEYS = (
+    # 双拼两码一音节，最后一个字只打声母时也要出词组与单字（如 uil → 实力、l → 里）。
+    ("translator/enable_completion", "true"),
     ("radical_lookup/prefix", '"uu"'),
     ("recognizer/patterns/radical_lookup", '"^uu[a-z]+$"'),
     ("calculator/trigger", '"VV"'),
