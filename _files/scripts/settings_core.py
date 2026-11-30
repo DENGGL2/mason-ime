@@ -1,4 +1,4 @@
-# -*- coding: utf-8 -*-
+﻿# -*- coding: utf-8 -*-
 """麻绳输入法设置：仅依赖 Python 标准库与 Windows 自带组件。"""
 import copy
 import ctypes
@@ -138,6 +138,7 @@ def load_config(rime_dir):
         input_text = fuzzy_path.read_text(encoding="utf-8-sig")
         cfg.update(fuzzy_settings.load(input_text))
         cfg.update(correction_settings.load(input_text))
+        cfg.update(shuangpin_settings.load(input_text))
     path = Path(rime_dir) / "weasel.custom.yaml"
     try:
         text = path.read_text(encoding="utf-8-sig")

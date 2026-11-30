@@ -1,4 +1,4 @@
-"""Native settings window's JSON bridge. No GUI or third-party dependencies."""
+﻿"""Native settings window's JSON bridge. No GUI or third-party dependencies."""
 import copy
 import json
 import os
@@ -162,7 +162,8 @@ def main():
             ok,error=core.deploy(weasel)
             if not ok:
                 raise RuntimeError('设置已保存，部署未完成：'+error)
-            message='设置已应用。'
+            message = ('设置已应用（双拼：' + core.shuangpin_settings.SCHEMES[core.shuangpin_settings.normalize(cfg)]['name'] + '）。'
+                       if cfg.get('shuangpin_enabled') else '设置已应用。')
         elif action=='deploy':
             ok,error=core.deploy(weasel)
             if not ok: raise RuntimeError(error)

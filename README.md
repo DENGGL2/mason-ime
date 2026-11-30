@@ -20,13 +20,13 @@
 
 ## 安装
 
-1. 从 [Releases](https://github.com/DENGGL2/mason-ime/releases/latest) 下载 `Mason-2.5.0-Windows.zip`，完整解压。
+1. 从 [Releases](https://github.com/DENGGL2/mason-ime/releases/latest) 下载 `Mason-2.5.1-Windows.zip`，完整解压。
 2. 运行文件夹内的 `Mason.Install.exe`，选择安装地址并开始安装。已有 Mason 会沿用原路径进行覆盖更新。
 3. 用 `Win + 空格` 切换输入法，从系统输入法右键菜单打开设置。
 
 使用环境：**Windows 10 / 11、.NET Framework 4.8、Python 3.10 或更新版本**。设置后端使用 Python 标准库；运行包不内置 Python。引擎优先从包内安装，缺失时再联网下载。
 
-2.5.0 起，输入页新增双拼：选择方案后“保存并应用”，设置会写入 `rime_frost.custom.yaml` 的拼写规则并同步 `mason_shuangpin.yaml` 键位表，个人已有补丁与词条保留。
+2.5.1 起，输入页新增双拼：选择方案后“保存并应用”，设置会写入 `rime_frost.custom.yaml` 的拼写规则并同步 `mason_shuangpin.yaml` 键位表，个人已有补丁与词条保留。
 
 2.4.9 起，“检查更新”发现新版会提供“立即更新”和“取消”，在窗口内完成下载和校验，再沿用现有路径覆盖升级。GitHub 匿名 API 额度用完时，自动读取官方发布页获取版本与校验值。详细流程、红点规则和验证说明见 [更新流程](docs/updates.md)。云候选和在线更新需要联网。
 

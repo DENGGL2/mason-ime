@@ -662,7 +662,70 @@ def _merge_list(lines, existing, key, begin, end, items):
     return lines
 
 
+OWNED_KEYS = {
+    "speller/algebra", "speller/algebra/+", "translator/preedit_format",
+    "mason_correction/enabled", "mason_learning/flexible",
+    "radical_lookup/prefix", "recognizer/patterns/radical_lookup",
+    "calculator/trigger", "recognizer/patterns/calculator",
+}
+MARKERS = {
+    BEGIN, END, PREEDIT_BEGIN, PREEDIT_END, META_BEGIN, META_END,
+    "# mason-fuzzy begin", "# mason-fuzzy end",
+    "# mason-correction-settings-begin", "# mason-correction-settings-end",
+}
+ENTRY = re.compile(r"^[ \t]+(\"[^\"]*\"|'[^']*'|[^:\s][^:]*?)\s*:\s*(.*)$")
+
+
+def _patch_stop(lines, patch):
+    """patch 体在第一个「顶格非注释」行结束；顶格注释不算结束，避免把补丁切成两段。"""
+    index = patch + 1
+    while index < len(lines):
+        line = lines[index]
+        if line.strip() and not line[:1].isspace() and not line.lstrip().startswith("#"):
+            break
+        index += 1
+    return index
+
+
+def _entries(lines, start, stop):
+    """把 patch 体拆成 (键名, 原始行) 列表；注释行与空行的键名为 None。"""
+    result, index = [], start
+    while index < stop:
+        line = lines[index]
+        match = ENTRY.match(line) if line.strip() else None
+        if not match:
+            result.append((None, [line]))
+            index += 1
+            continue
+        key = match.group(1).strip("\"'")
+        indent = len(line) - len(line.lstrip())
+        body = [line]
+        index += 1
+        while index < stop:
+            nxt = lines[index]
+            if not nxt.strip():
+                body.append(nxt)
+                index += 1
+                continue
+            if len(nxt) - len(nxt.lstrip()) <= indent:
+                break
+            body.append(nxt)
+            index += 1
+        result.append((key, body))
+    return result
+
+
+def _fuzzy_rules(cfg):
+    import fuzzy_settings
+    return list(fuzzy_settings.selected_rules(cfg))
+
+
+def _scalar(key, value):
+    return ["  " + key + ": " + value]
+
+
 def build_yaml(existing, cfg):
+    """重写 patch 体：本工具托管的键每次重新生成，其余补丁原样保留。"""
     validate(cfg)
     enabled = bool(cfg.get("shuangpin_enabled", False))
     scheme = normalize(cfg)
@@ -670,9 +733,60 @@ def build_yaml(existing, cfg):
     if not enabled and not owned:
         return existing
     lines = [line for line in existing.splitlines() if not line.startswith(META)]
-    lines = _merge_list(lines, existing, "speller/algebra/+", BEGIN, END, rules_for(cfg))
-    lines = _merge_list(lines, existing, "translator/preedit_format", PREEDIT_BEGIN, PREEDIT_END, preedit_for(cfg))
-    lines = _merge_meta(lines, existing, enabled)
+    patch = _patch_index(lines, existing)
+    stop = _patch_stop(lines, patch)
+    kept = []
+    seen = set()
+    for key, body in _entries(lines, patch + 1, stop):
+        if key is None:
+            if body[0].strip() in MARKERS:
+                continue
+            kept.append(None)
+            kept.append(body)
+            continue
+        if key in OWNED_KEYS or key in seen:
+            continue
+        seen.add(key)
+        kept.append(None)
+        kept.append(body)
+    body = []
+    for item in kept:
+        if item is None:
+            continue
+        body.extend(item)
+    while body and not body[-1].strip():
+        body.pop()
+    body += ["  # mason-correction-settings-begin",
+             "  mason_correction/enabled: " + str(bool(cfg.get("correction_enabled", True))).lower(),
+             "  mason_learning/flexible: " + str(bool(cfg.get("learning_flexible", False))).lower(),
+             "  # mason-correction-settings-end"]
+    fuzzy = _fuzzy_rules(cfg)
+    if enabled:
+        rules = list(fuzzy)
+        for rule in rules_for(cfg):
+            if rule not in rules:
+                rules.append(rule)
+        body.append('  "speller/algebra":')
+        if fuzzy:
+            body.append("    # mason-fuzzy begin")
+            body.extend('    - ' + json.dumps(rule, ensure_ascii=False) for rule in fuzzy)
+            body.append("    # mason-fuzzy end")
+        body.append("    # mason-shuangpin begin")
+        body.extend('    - ' + json.dumps(rule, ensure_ascii=False) for rule in rules_for(cfg))
+        body.append("    # mason-shuangpin end")
+        body.append('  "translator/preedit_format":')
+        body.append("    # mason-shuangpin-preedit begin")
+        body.extend('    - ' + json.dumps(rule, ensure_ascii=False) for rule in preedit_for(cfg))
+        body.append("    # mason-shuangpin-preedit end")
+        body.append("  # mason-shuangpin-meta begin")
+        body.extend("  " + key + ": " + value for key, value in CONFLICT_KEYS)
+        body.append("  # mason-shuangpin-meta end")
+    elif fuzzy:
+        body.append('  "speller/algebra/+":')
+        body.append("    # mason-fuzzy begin")
+        body.extend('    - ' + json.dumps(rule, ensure_ascii=False) for rule in fuzzy)
+        body.append("    # mason-fuzzy end")
+    lines[patch + 1:stop] = body
     metadata = json.dumps(dict(enabled=enabled, scheme=scheme), ensure_ascii=False, separators=(",", ":"))
     return "\n".join([META + metadata] + lines).rstrip() + "\n"
 
