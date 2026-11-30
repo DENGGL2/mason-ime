@@ -36,6 +36,20 @@
 | 页面 | 浅色 | 深色 |
 | --- | --- | --- |
 | 输入设置 | <img src="docs/screenshots/input-content-2.4.11-light.png" alt="Mason输入设置浅色" width="450"> | <img src="docs/screenshots/input-content-2.4.11-dark.png" alt="Mason输入设置深色" width="450"> |
+
+## 动态演示
+
+### 拼音输入
+
+<img src="docs/media/05-typing-demo.gif" alt="Mason 输入演示" width="640">
+
+### 任务栏菜单
+
+<img src="docs/media/03-taskbar-menu.gif" alt="Mason 任务栏菜单演示" width="360">
+
+### 设置界面
+
+<img src="docs/media/04-settings.gif" alt="Mason 设置界面演示" width="640">
 ## 更新流程效果
 
 以下为隔离验证中的红点和窗口内更新流程，2.4.10 与词库 1.0.6 为模拟更新数据。真实运行会读取正式发布版本。
@@ -59,3 +73,11 @@
 | [FlClash](https://github.com/chen08209/FlClash) | 界面布局与动效参考；Mason 前端使用 WPF 编写 |
 
 Mason 新增的设置界面、安装器、原生菜单桥接、配置后端与 Lua 定制代码在本仓库提供。项目采用 **GPL-3.0**，第三方组件继续保留各自的协议与版权，详见 [LICENSE](LICENSE) 和 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+
+## 请我喝杯咖啡
+
+如果 Mason 对你有帮助，欢迎扫码支持后续维护。
+
+| 微信支付 | 支付宝 |
+| --- | --- |
+| <img src="docs/media/01-wechat-pay.png" alt="微信收款码" width="260"> | <img src="docs/media/02-alipay.jpg" alt="支付宝收款码" width="260"> |
