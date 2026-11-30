@@ -7,8 +7,7 @@ config_version: '0.50'
 
 
 # 方案列表
-# 本整合包已裁剪为「仅全拼」：双拼 / 五笔 / 注音 / 仓颉 / 九宫格方案及词库均已移除。
-# 想恢复某个方案，从 rime-frost 官方仓库取回对应的 *.schema.yaml + 词库，在此加一行即可。
+# 设置窗口会把当前启用的双拼方案写入 default.custom.yaml。
 schema_list:
   - schema: rime_frost             # 麻绳输入法（全拼）
 

@@ -25,6 +25,7 @@ struct MasonMotionDiagnosticData {
   volatile LONG serverModules, clientModules, layerCalls, showCalls, positionCalls, exitWindows;
   volatile LONG letterOpens, letterFrames, lastLetterAlpha, lastLetterScale, activeLetters;
   volatile LONG candidateOpens, candidateFrames, lastCandidateAlpha, lastCandidateScale, activeCandidates;
+  volatile LONG cloudOpens, cloudFrames, lastCloudAlpha, lastCloudScale, activeClouds;
 };
 extern "C" { MasonMotionDiagnosticData MasonMotionDiagnostics = {sizeof(MasonMotionDiagnosticData)}; }
 
@@ -33,6 +34,7 @@ namespace MasonCandidateMotion {
 constexpr double EnterMs = 200, OpacityMs = 200.0*160/300, LookMs = 120, StartScale = .9;
 constexpr double StartAlpha = .4, PeakScale = 1.1, PeakMs = 200.0*160/300;
 constexpr double CandidateStartAlpha = .8;
+constexpr double CloudStartScale = .85;
 constexpr double EnterResponse = .24, AlphaResponse = .18, ExitResponse = .14;
 constexpr wchar_t StateProperty[] = L"Mason.CandidateMotion.State.1";
 using LayerFunction = BOOL(WINAPI*)(HWND,HDC,const POINT*,const SIZE*,HDC,const POINT*,COLORREF,const BLENDFUNCTION*,DWORD);
@@ -210,6 +212,7 @@ struct LetterPixels {
 };
 struct CandidatePixels {
   std::wstring text;std::vector<LetterPixels> glyphs;ULONGLONG began=0;
+  std::uint64_t cloudWord=0;
 };
 inline thread_local std::vector<CandidatePixels> candidateFrame;
 struct GlyphFrame {
@@ -221,6 +224,7 @@ struct GlyphPending {
   HDC dc=nullptr;RECT rect{};std::wstring text;
   ID2D1RenderTarget* target=nullptr;
   bool candidate=false;
+  std::uint64_t cloudWord=0;
   std::vector<LetterPixels> letters;std::vector<unsigned char> before;
 };
 inline thread_local std::vector<GlyphPending> glyphPending;
@@ -306,10 +310,35 @@ inline GlyphPending BeforeGlyphs(HDC dc,const RECT& binding,ID2D1RenderTarget* t
   glyphFrame.dc=dc;glyphFrame.row=total.top;glyphFrame.lastRight=total.right;
   return pending;
 }
+inline GlyphPending BeforeCloudGlyph(HDC dc,const RECT& binding,ID2D1RenderTarget* target,
+    D2D1_POINT_2F origin,D2D1_RECT_F bounds,float stroke,std::uint64_t word) {
+  GlyphPending pending;
+  if(!active || !textFrame.painting || !textFrame.animationEnabled)return pending;
+  BITMAP bitmap{};
+  if(!GetObjectW(GetCurrentObject(dc,OBJ_BITMAP),sizeof(bitmap),&bitmap) || bitmap.bmBitsPixel!=32)return pending;
+  D2D1_MATRIX_3X2_F transform{};
+  target->GetTransform(&transform);
+  if(std::abs(transform._12)>.0001 || std::abs(transform._21)>.0001 || transform._11<=0 || transform._22<=0)return pending;
+  FLOAT dpiX=96,dpiY=96;
+  target->GetDpi(&dpiX,&dpiY);
+  const auto x=[&](float value){return binding.left+((origin.x+value)*transform._11+transform._31)*dpiX/96;};
+  const auto y=[&](float value){return binding.top+((origin.y+value)*transform._22+transform._32)*dpiY/96;};
+  const float edge=stroke*.5f;
+  const RECT area{
+    std::max<LONG>(0,static_cast<LONG>(std::floor(x(bounds.left-edge)))),
+    std::max<LONG>(0,static_cast<LONG>(std::floor(y(bounds.top-edge)))),
+    std::min<LONG>(bitmap.bmWidth,static_cast<LONG>(std::ceil(x(bounds.right+edge)))),
+    std::min<LONG>(std::abs(bitmap.bmHeight),static_cast<LONG>(std::ceil(y(bounds.bottom+edge))))
+  };
+  if(!SnapshotPixels(dc,area,pending.before))return GlyphPending{};
+  LetterPixels pixels;pixels.rect=area;pending.letters.push_back(std::move(pixels));
+  pending.rect=area;pending.dc=dc;pending.target=target;pending.candidate=true;pending.cloudWord=word;
+  return pending;
+}
 inline void FinishGlyphs(GlyphPending& pending,const Surface& after,const RECT& captured) {
   if(!pending.dc)return;
   const int width=pending.rect.right-pending.rect.left;
-  CandidatePixels candidate;candidate.text=pending.text;
+  CandidatePixels candidate;candidate.text=pending.text;candidate.cloudWord=pending.cloudWord;
   for(auto& cell:pending.letters){
     const int w=cell.rect.right-cell.rect.left,h=cell.rect.bottom-cell.rect.top;cell.delta.resize(static_cast<size_t>(w)*h*4);
     const __m128i zero=_mm_setzero_si128(),channels=_mm_set_epi16(0,-1,-1,-1,0,-1,-1,-1);
@@ -343,15 +372,21 @@ inline void CompleteGlyphs(ID2D1RenderTarget* target) noexcept {
   catch(...){glyphPending.clear();glyphFrame=GlyphFrame{};candidateFrame.clear();}
 }
 inline GlyphFrame TakeGlyphs() noexcept {GlyphFrame result=std::move(glyphFrame);glyphFrame=GlyphFrame{};glyphPending.clear();return result;}
+inline double EaseOut(double t) noexcept {
+  const double inverse=1-Unit(t);return 1-inverse*inverse*inverse;
+}
 inline void PopValues(double elapsed,double& alpha,double& scale) noexcept {
-  auto out=[](double t){const double inverse=1-Unit(t);return 1-inverse*inverse*inverse;};
-  alpha=StartAlpha+(1-StartAlpha)*out(elapsed/OpacityMs);
-  scale=elapsed<=PeakMs?StartScale+(PeakScale-StartScale)*out(elapsed/PeakMs):PeakScale+(1-PeakScale)*out((elapsed-PeakMs)/(EnterMs-PeakMs));
+  alpha=StartAlpha+(1-StartAlpha)*EaseOut(elapsed/OpacityMs);
+  scale=elapsed<=PeakMs?StartScale+(PeakScale-StartScale)*EaseOut(elapsed/PeakMs):PeakScale+(1-PeakScale)*EaseOut((elapsed-PeakMs)/(EnterMs-PeakMs));
 }
 inline void CandidateValues(double elapsed,double& alpha,double& scale) noexcept {
-  const double opacity=1-Unit(elapsed/OpacityMs);
-  alpha=CandidateStartAlpha+(1-CandidateStartAlpha)*(1-opacity*opacity*opacity);
+  alpha=CandidateStartAlpha+(1-CandidateStartAlpha)*EaseOut(elapsed/OpacityMs);
   scale=1;
+}
+inline void CloudValues(double elapsed,double& alpha,double& scale) noexcept {
+  const double progress=EaseOut(elapsed/EnterMs);
+  alpha=StartAlpha+(1-StartAlpha)*progress;
+  scale=CloudStartScale+(1-CloudStartScale)*progress;
 }
 inline void ReuseGlyphScale(LetterPixels& current,LetterPixels& previous) noexcept {
   if(current.rect.right-current.rect.left==previous.rect.right-previous.rect.left && current.rect.bottom-current.rect.top==previous.rect.bottom-previous.rect.top && current.delta.size()==previous.delta.size() && !previous.resized.delta.empty() && std::memcmp(current.delta.data(),previous.delta.data(),current.delta.size()*sizeof(short))==0)current.resized=std::move(previous.resized);
@@ -389,19 +424,31 @@ inline bool LettersActive(const State& state,ULONGLONG now) noexcept {
   for(const auto& cell:state.letters)if(cell.began && now-cell.began<EnterMs)return true;
   return false;
 }
-inline bool CandidatesActive(const State& state,ULONGLONG now) noexcept {for(const auto& item:state.candidates)if(item.began && now-item.began<OpacityMs)return true;return false;}
-inline void ClearCandidates(State& state) noexcept {state.candidates.clear();candidateFrame.clear();InterlockedExchange(&MasonMotionDiagnostics.activeCandidates,0);}
+inline bool CandidatesActive(const State& state,ULONGLONG now) noexcept {
+  for(const auto& item:state.candidates)if(item.began && now-item.began<(item.cloudWord?EnterMs:OpacityMs))return true;
+  return false;
+}
+inline void ClearCandidates(State& state) noexcept {
+  state.candidates.clear();candidateFrame.clear();
+  InterlockedExchange(&MasonMotionDiagnostics.activeCandidates,0);InterlockedExchange(&MasonMotionDiagnostics.activeClouds,0);
+}
 inline void UpdateCandidates(State& state,const POINT& origin,ULONGLONG now) noexcept {
   try{
     auto captured=std::move(candidateFrame);candidateFrame.clear();std::vector<bool> used(state.candidates.size(),false);
     for(auto& item:captured){
       size_t found=state.candidates.size();
-      for(size_t i=0;i<state.candidates.size();i++)if(!used[i] && state.candidates[i].text==item.text){found=i;break;}
+      for(size_t i=0;i<state.candidates.size();i++){
+        const auto& previous=state.candidates[i];
+        if(!used[i] && previous.cloudWord==item.cloudWord && previous.text==item.text){found=i;break;}
+      }
       if(found<state.candidates.size()){
         auto& previous=state.candidates[found];item.began=previous.began;used[found]=true;
         if(item.glyphs.size()==previous.glyphs.size())for(size_t i=0;i<item.glyphs.size();i++)ReuseGlyphScale(item.glyphs[i],previous.glyphs[i]);
       }
-      else {item.began=now;InterlockedIncrement(&MasonMotionDiagnostics.candidateOpens);}
+      else {
+        item.began=now;
+        InterlockedIncrement(item.cloudWord?&MasonMotionDiagnostics.cloudOpens:&MasonMotionDiagnostics.candidateOpens);
+      }
       for(auto& glyph:item.glyphs){OffsetRect(&glyph.rect,-origin.x,-origin.y);glyph.began=item.began;}
     }
     state.candidates=std::move(captured);
@@ -502,9 +549,12 @@ inline void PaintGlyph(State& state,LetterPixels& cell,double alpha,double scale
 inline const Surface& LetterFrame(State& state,ULONGLONG now) noexcept {
   state.strippedCandidates=false;
   const bool popupScaling=state.phase==Phase::Entering && !state.candidates.empty();
-  if(!Enabled() || (!LettersActive(state,now) && !CandidatesActive(state,now) && !popupScaling)){InterlockedExchange(&MasonMotionDiagnostics.activeLetters,0);InterlockedExchange(&MasonMotionDiagnostics.activeCandidates,0);state.composition.Reset();return state.frame;}
+  if(!Enabled() || (!LettersActive(state,now) && !CandidatesActive(state,now) && !popupScaling)){
+    InterlockedExchange(&MasonMotionDiagnostics.activeLetters,0);InterlockedExchange(&MasonMotionDiagnostics.activeCandidates,0);
+    InterlockedExchange(&MasonMotionDiagnostics.activeClouds,0);state.composition.Reset();return state.frame;
+  }
   if(!state.composition.Copy(state.frame))return state.frame;
-  LONG activeCount=0,candidateCount=0;
+  LONG activeCount=0,candidateCount=0,cloudCount=0;
   for(auto& cell:state.letters){
     const double elapsed=static_cast<double>(now-cell.began);if(!cell.began || elapsed>=EnterMs)continue;
     activeCount++;double alpha=1,scale=1;PopValues(elapsed,alpha,scale);
@@ -514,7 +564,19 @@ inline const Surface& LetterFrame(State& state,ULONGLONG now) noexcept {
     InterlockedExchange(&MasonMotionDiagnostics.lastLetterScale,static_cast<LONG>(std::lround(scale*1000)));
   }
   for(auto& item:state.candidates){
-    const double elapsed=static_cast<double>(now-item.began);const bool animating=item.began && elapsed<OpacityMs;
+    const double elapsed=static_cast<double>(now-item.began);
+    if(item.cloudWord){
+      if(item.began && elapsed<EnterMs){
+        double alpha=1,scale=1;CloudValues(elapsed,alpha,scale);
+        const double localAlpha=state.phase==Phase::Entering && state.alpha>0?Unit(alpha/state.alpha):alpha;
+        for(auto& cell:item.glyphs)PaintGlyph(state,cell,localAlpha,scale);
+        cloudCount++;
+        InterlockedExchange(&MasonMotionDiagnostics.lastCloudAlpha,static_cast<LONG>(std::lround(alpha*255)));
+        InterlockedExchange(&MasonMotionDiagnostics.lastCloudScale,static_cast<LONG>(std::lround(scale*1000)));
+      }
+      continue;
+    }
+    const bool animating=item.began && elapsed<OpacityMs;
     if(!animating && !popupScaling)continue;
     double alpha=1,scale=1;if(animating){candidateCount++;CandidateValues(elapsed,alpha,scale);}
     const double localAlpha=state.phase==Phase::Entering && state.alpha>0?Unit(alpha/state.alpha):alpha;
@@ -525,6 +587,7 @@ inline const Surface& LetterFrame(State& state,ULONGLONG now) noexcept {
   }
   InterlockedExchange(&MasonMotionDiagnostics.activeLetters,activeCount);if(activeCount)InterlockedIncrement(&MasonMotionDiagnostics.letterFrames);
   InterlockedExchange(&MasonMotionDiagnostics.activeCandidates,candidateCount);if(candidateCount)InterlockedIncrement(&MasonMotionDiagnostics.candidateFrames);
+  InterlockedExchange(&MasonMotionDiagnostics.activeClouds,cloudCount);if(cloudCount)InterlockedIncrement(&MasonMotionDiagnostics.cloudFrames);
   state.strippedCandidates=popupScaling;
   return state.composition;
 }
@@ -533,6 +596,7 @@ inline const Surface& NativeCandidateFrame(State& state,const Surface& source,UL
   Surface* output=&source==&state.presentation?&state.presentation:(&source==&state.composition?&state.composition:nullptr);
   if(!output)return source;
   for(const auto& item:state.candidates){
+    if(item.cloudWord)continue;
     double alpha=1,scale=1;if(item.began)CandidateValues(static_cast<double>(now-item.began),alpha,scale);
     if(state.alpha>0)alpha=Unit(alpha/state.alpha);
     const __m128 amount=_mm_set1_ps(static_cast<float>(alpha));

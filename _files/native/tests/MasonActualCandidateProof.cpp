@@ -25,6 +25,7 @@ struct MotionData {
   LONG serverModules,clientModules,layerCalls,showCalls,positionCalls,exitWindows;
   LONG letterOpens,letterFrames,lastLetterAlpha,lastLetterScale,activeLetters;
   LONG candidateOpens,candidateFrames,lastCandidateAlpha,lastCandidateScale,activeCandidates;
+  LONG cloudOpens,cloudFrames,lastCloudAlpha,lastCloudScale,activeClouds;
 };
 struct TextData {DWORD size;LONG factory,d2d,layouts,marked,wic,hwnd,dxgi,dc,devices,contexts,compatible;
   LONG drawLayouts,drawMarkedLayouts,lastStart,lastLength,drawTexts,drawMarkedTexts;};

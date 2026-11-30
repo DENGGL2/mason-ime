@@ -6,3 +6,4 @@ EXPORTS
   MasonMotionDiagnostics @4 DATA
   MasonNotificationDiagnostics @5 DATA
   MasonUpdateDiagnostics @6 DATA
+  MasonCloudDiagnostics @7 DATA

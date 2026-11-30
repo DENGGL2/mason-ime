@@ -50,7 +50,7 @@ def controlled_fixture(user, flexible):
     (user / 'build').mkdir(parents=True)
     (user / 'logs').mkdir()
     (user / 'lua').mkdir()
-    for name in ('mason_learning.lua', 'mason_preedit.lua', 'mason_candidates.lua', 'mason_correction_guard.lua'):
+    for name in ('mason_learning.lua', 'mason_autonomous.lua', 'mason_preedit.lua', 'mason_candidates.lua', 'mason_correction_guard.lua', 'json.lua'):
         shutil.copy2(SOURCE / '_files/rime/lua' / name, user / 'lua' / name)
     (user / 'lua/learning_proof.lua').write_text('''
 local M = {}

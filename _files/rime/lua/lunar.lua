@@ -666,7 +666,8 @@ local function translator(input, seg, env)
         local date = Candidate("", seg.start, seg._end, date3, "")
         date.quality = 999
         yield(date)
-    elseif env.gregorian_to_lunar ~= '' and input:sub(1, 1) == env.gregorian_to_lunar then
+    elseif seg:has_tag('gregorian_to_lunar') and #input == 9
+        and input:sub(1, 1) == env.gregorian_to_lunar and input:sub(2):match('^%d+$') then
         local date1, date2, date3 = Date2LunarDate(input:sub(2))
         local lunar_ymd = (Candidate("", seg.start, seg._end, date2, ""))
         lunar_ymd.quality = 999

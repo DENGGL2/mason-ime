@@ -13,6 +13,7 @@ constexpr wchar_t ZeroWidth = 0x200B;
 struct Plan {
   std::wstring text;
   std::vector<DWRITE_TEXT_RANGE> errors;
+  bool cloudBadge=false;
 };
 inline bool Letter(wchar_t c) {
   return (c >= L'a' && c <= L'z') || (c >= L'A' && c <= L'Z');
@@ -21,6 +22,10 @@ inline Plan Parse(const wchar_t* source, UINT32 length) {
   Plan plan;
   if (!source) return plan;
   plan.text.assign(source, length);
+  if(length==2 && source[0]==0x2601 && source[1]==0x2062) {
+    plan.text[1]=ZeroWidth;
+    plan.cloudBadge=true;
+  }
   for (UINT32 i = 1; i < length; ++i) {
     if (source[i] == ErrorMarker && Letter(source[i - 1])) {
       // Keep code-unit offsets used by Weasel's text selection and caret.

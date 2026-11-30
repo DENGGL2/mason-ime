@@ -20,6 +20,7 @@ struct Diagnostics {
   LONG serverModules,clientModules,layerCalls,showCalls,positionCalls,exitWindows;
   LONG letterOpens,letterFrames,lastLetterAlpha,lastLetterScale,activeLetters;
   LONG candidateOpens,candidateFrames,lastCandidateAlpha,lastCandidateScale,activeCandidates;
+  LONG cloudOpens,cloudFrames,lastCloudAlpha,lastCloudScale,activeClouds;
 };
 struct TextDiagnostics {
   DWORD size;LONG factories,otherFactories,layouts,markedLayouts,wic,hwnd,dxgi,dc,devices,contexts,compatible;
@@ -75,7 +76,8 @@ struct Paint {
     IDWriteTextLayout* layout=nullptr;Check(write->CreateTextLayout(text.c_str(),static_cast<UINT32>(text.size()),format,390,40,&layout),"CreateTextLayout failed");
     target->DrawTextLayout(D2D1::Point2F(x,y),layout,brush,static_cast<D2D1_DRAW_TEXT_OPTIONS>(4));layout->Release();
   }
-  void Frame(HWND window,const std::wstring& preedit,int selected,const std::vector<std::wstring>& words={L"你告诉我",L"你好",L"中文"}){
+  void Frame(HWND window,const std::wstring& preedit,int selected,const std::vector<std::wstring>& words={L"你告诉我",L"你好",L"中文"},
+             bool cloud=false,bool direct=false){
     // Like Weasel, paint the panel background into its DIB and bind that DC
     // before the DirectWrite batch, so preedit capture sees the actual backdrop.
     for(size_t i=0;i<static_cast<size_t>(420)*150;i++){pixels[i*4]=pixels[i*4+1]=pixels[i*4+2]=51;pixels[i*4+3]=255;}
@@ -83,7 +85,12 @@ struct Paint {
     const RECT bounds{0,0,420,150};Check(target->BindDC(dc,&bounds),"Frame BindDC failed");
     target->BeginDraw();target->Clear(D2D1::ColorF(.20f,.20f,.20f,1));
     brush->SetColor(D2D1::ColorF(.35f,.35f,.55f,1));target->FillRectangle(D2D1::RectF(10.f+selected*130.f,60,130.f+selected*130.f,105),brush);
-    brush->SetColor(D2D1::ColorF(D2D1::ColorF::White));Text(preedit,12,12);Text(L"1",2,65);Text(L"2",135,65);Text(L"3",265,65);Text(words[0],15,65);Text(words[1],148,65);Text(words[2],278,65);
+    brush->SetColor(D2D1::ColorF(D2D1::ColorF::White));Text(preedit,12,12);Text(L"1",2,65);Text(L"2",135,65);Text(L"3",265,65);Text(words[0],15,65);
+    if(cloud){
+      if(direct)target->DrawText(L"\u2601\u2062",2,format,D2D1::RectF(58,65,85,100),brush);
+      else Text(L"\u2601\u2062",58,65);
+    }
+    Text(words[1],148,65);Text(words[2],278,65);
     Check(target->EndDraw(),"EndDraw failed");
     SIZE size{420,150};POINT position{-18000,-18000},origin{0,0};BLENDFUNCTION blend{AC_SRC_OVER,0,255,AC_SRC_ALPHA};
     Require(UpdateLayeredWindow(window,nullptr,&position,&size,dc,&origin,0,&blend,ULW_ALPHA)!=FALSE,"UpdateLayeredWindow failed");
@@ -148,6 +155,25 @@ int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR,int){
       }
       Require(diagnostics->activeCandidates==0,"Candidate content did not settle within 200 ms");
       passed.push_back("candidate_opacity_08_to_1_at_native_size");
+      const LONG cloudsBefore=diagnostics->cloudOpens;
+      paint.Frame(window,L"nihaow",1,mixed,true);
+      Require(diagnostics->cloudOpens==cloudsBefore+1 && diagnostics->activeClouds==1,"The cloud outline was not captured separately");
+      Require(diagnostics->lastCloudAlpha==102 && diagnostics->lastCloudScale==850,"The cloud did not begin at .4 opacity and .85 scale");
+      Require(diagnostics->lastScale==1000 && diagnostics->candidateOpens==candidatesBefore+3,"The popup or words restarted when the cloud arrived");
+      Pump(60);
+      Require(diagnostics->lastCloudAlpha>102 && diagnostics->lastCloudAlpha<255 && diagnostics->lastCloudScale>850 && diagnostics->lastCloudScale<=1000,"The cloud did not fade in and grow without overshoot");
+      paint.Frame(window,L"nihaow",0,mixed,true);
+      Require(diagnostics->cloudOpens==cloudsBefore+1,"A highlight repaint restarted the cloud");
+      Pump(210);
+      Require(diagnostics->activeClouds==0,"The cloud animation did not stop");
+      paint.Frame(window,L"nihaow",1,mixed,true);
+      Require(diagnostics->cloudOpens==cloudsBefore+1 && diagnostics->activeClouds==0,"A steady cloud replayed");
+      paint.Frame(window,L"nihaow",1,mixed);
+      paint.Frame(window,L"nihaow",1,mixed,true,true);
+      Require(diagnostics->cloudOpens==cloudsBefore+2 && diagnostics->activeClouds==1,"The direct draw path did not animate a newly returned cloud");
+      Pump(220);
+      paint.Frame(window,L"nihaow",1,mixed);
+      passed.push_back("cloud_only_entrance_repaint_and_direct_draw");
       auto family=mixed;family[2]=L"\U0001F468\u200D\U0001F469\u200D\U0001F467\u200D\U0001F466";
       paint.Frame(window,L"nihaow",1,family);
       Require(diagnostics->candidateOpens==candidatesBefore+4 && diagnostics->activeCandidates==1,"Replacing an emoji replayed unchanged candidates or split the family emoji");

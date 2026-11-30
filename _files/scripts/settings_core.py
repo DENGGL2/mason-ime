@@ -1,7 +1,9 @@
 # -*- coding: utf-8 -*-
 """麻绳输入法设置：仅依赖 Python 标准库与 Windows 自带组件。"""
 import copy
+from contextlib import contextmanager
 import ctypes
+from ctypes import wintypes
 import math
 import os
 from pathlib import Path
@@ -17,6 +19,8 @@ import winreg
 import fuzzy_settings
 import correction_settings
 import mason_paths
+import shuangpin_settings
+from update_state import atomic_text
 
 APP_TITLE = "麻绳输入法 · 设置"
 FONT_FAMILY = "Microsoft YaHei UI"
@@ -60,6 +64,7 @@ DEFAULT_CONFIG = dict(scheme="mini_graphite_light", ui_theme="system", radius=10
                       custom_fg="#1C2434", custom_hl="#2563EB")
 DEFAULT_CONFIG.update(fuzzy_settings.DEFAULTS)
 DEFAULT_CONFIG.update(correction_settings.DEFAULTS)
+DEFAULT_CONFIG.update(shuangpin_settings.DEFAULTS)
 
 
 def get_rime_dir():
@@ -131,11 +136,11 @@ def scheme_colors(scheme, cfg=None):
 
 def load_config(rime_dir):
     cfg = copy.deepcopy(DEFAULT_CONFIG)
+    cfg.update(shuangpin_settings.load(shuangpin_settings.read(Path(rime_dir) / shuangpin_settings.DEFAULT_FILE)))
     fuzzy_path = Path(rime_dir) / "rime_frost.custom.yaml"
-    if fuzzy_path.is_file():
-        input_text = fuzzy_path.read_text(encoding="utf-8-sig")
-        cfg.update(fuzzy_settings.load(input_text))
-        cfg.update(correction_settings.load(input_text))
+    input_text = fuzzy_path.read_text(encoding="utf-8-sig") if fuzzy_path.is_file() else ""
+    cfg.update(fuzzy_settings.load(input_text))
+    cfg.update(correction_settings.load_user(rime_dir, input_text))
     path = Path(rime_dir) / "weasel.custom.yaml"
     try:
         text = path.read_text(encoding="utf-8-sig")
@@ -272,30 +277,51 @@ def build_yaml(cfg, existing=""):
     return "\n".join(header + result).strip() + "\n"
 
 
-def save_config(rime_dir, cfg):
-    path = Path(rime_dir) / "weasel.custom.yaml"
-    existing = path.read_text(encoding="utf-8-sig") if path.exists() else ""
+def config_edits(rime_dir, cfg):
+    root = Path(rime_dir)
+    path = root / "weasel.custom.yaml"
+    existing = shuangpin_settings.read(path)
     value = build_yaml(cfg, existing)
-    fuzzy_path = Path(rime_dir) / "rime_frost.custom.yaml"
-    fuzzy_existing = fuzzy_path.read_text(encoding="utf-8-sig") if fuzzy_path.exists() else ""
+    fuzzy_path = root / "rime_frost.custom.yaml"
+    fuzzy_existing = shuangpin_settings.read(fuzzy_path)
     fuzzy_value = fuzzy_settings.build_yaml(fuzzy_existing, cfg)
     fuzzy_value = correction_settings.build_yaml(fuzzy_value, cfg)
-    # Validate both merges before changing either file. Every changed original is backed up.
+    portable_path = root / correction_settings.PORTABLE_NAME
+    portable_before = correction_settings.load_portable(root)
+    edits = shuangpin_settings.edits(root, cfg)
     if fuzzy_value != fuzzy_existing:
-        if fuzzy_path.exists():
-            fuzzy_backup = fuzzy_path.with_name(fuzzy_path.name + ".mason-backup-" + time.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:6])
-            shutil.copy2(fuzzy_path, fuzzy_backup)
-        fuzzy_temp = fuzzy_path.with_name(".mason-fuzzy-write-" + uuid.uuid4().hex + ".yaml")
-        fuzzy_temp.write_text(fuzzy_value, encoding="utf-8", newline="\n")
-        os.replace(fuzzy_temp, fuzzy_path)
-    if value == existing:
-        return str(path)
-    if value != existing and path.exists():
-        backup = path.with_name(path.name + ".mini-backup-" + time.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:6])
-        shutil.copy2(path, backup)
-    temp = path.with_name(".rime-mini-write-" + uuid.uuid4().hex + ".yaml")
-    temp.write_text(value, encoding="utf-8", newline="\n")
-    os.replace(temp, path)
+        edits[fuzzy_path] = fuzzy_value
+    if portable_before and any(portable_before[name] != cfg.get(name, correction_settings.DEFAULTS[name])
+                               for name in correction_settings.PORTABLE_FIELDS):
+        edits[portable_path] = correction_settings.portable_text(cfg)
+    if value != existing:
+        edits[path] = value
+    return edits
+
+
+def config_backup(rime_dir):
+    root = Path(rime_dir)
+    folder = root.parent / '备份' if root.name == '用户数据' else root / '.mason-settings-backups'
+    return folder / ('输入设置-' + time.strftime('%Y%m%d-%H%M%S') + '-' + uuid.uuid4().hex[:6])
+
+
+def backup_config(paths, folder):
+    backups = {}
+    for path in paths:
+        saved = folder / path.name if path.exists() else None
+        if saved is not None:
+            folder.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(path, saved)
+        backups[path] = saved
+    return backups
+
+
+def save_config(rime_dir, cfg):
+    edits = config_edits(rime_dir, cfg)
+    backup_config(edits, config_backup(rime_dir))
+    for path, text in edits.items():
+        atomic_text(path, text)
+    path = Path(rime_dir) / "weasel.custom.yaml"
     return str(path)
 
 
@@ -316,9 +342,9 @@ def deploy(weasel_dir):
 def start_server(weasel_dir):
     engine = Path(weasel_dir)
     launcher = engine / "Mason.Server.exe"
-    subprocess.Popen([str(launcher if launcher.is_file() else engine / "WeaselServer.exe")],
-                     creationflags=CREATE_NO_WINDOW, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                     env=mason_paths.runtime_env(__file__) if (engine / "mason-runtime.json").is_file() else None)
+    return subprocess.Popen([str(launcher if launcher.is_file() else engine / "WeaselServer.exe")],
+                            creationflags=CREATE_NO_WINDOW, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                            env=mason_paths.runtime_env(__file__) if (engine / "mason-runtime.json").is_file() else None)
 
 
 def stop_server(weasel_dir):
@@ -326,5 +352,137 @@ def stop_server(weasel_dir):
     launcher = engine / "Mason.Server.exe"
     subprocess.run([str(launcher if launcher.is_file() else engine / "WeaselServer.exe"), "/quit"], timeout=25, check=True,
                    creationflags=CREATE_NO_WINDOW, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+@contextmanager
+def running_server(executable):
+    user = ctypes.WinDLL("user32", use_last_error=True)
+    user.FindWindowW.argtypes = (wintypes.LPCWSTR, wintypes.LPCWSTR)
+    user.FindWindowW.restype = wintypes.HWND
+    user.GetWindowThreadProcessId.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.DWORD))
+    user.GetWindowThreadProcessId.restype = wintypes.DWORD
+    window = user.FindWindowW("WeaselIPCWindow_1.0", None)
+    pid = wintypes.DWORD()
+    if not window or not user.GetWindowThreadProcessId(window, ctypes.byref(pid)):
+        yield None
+        return
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    kernel.OpenProcess.restype = wintypes.HANDLE
+    kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
+    kernel.QueryFullProcessImageNameW.argtypes = (
+        wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD))
+    kernel.GetProcessTimes.argtypes = (wintypes.HANDLE,) + (ctypes.POINTER(wintypes.FILETIME),) * 4
+    handle = kernel.OpenProcess(0x101000, False, pid)
+    if not handle:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        size = wintypes.DWORD(32768)
+        path = ctypes.create_unicode_buffer(size.value)
+        if not kernel.QueryFullProcessImageNameW(handle, 0, path, ctypes.byref(size)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        if Path(path.value).resolve() != executable:
+            raise RuntimeError("当前输入服务来自其他安装目录。")
+        times = [wintypes.FILETIME() for _ in range(4)]
+        if not kernel.GetProcessTimes(handle, *[ctypes.byref(value) for value in times]):
+            raise ctypes.WinError(ctypes.get_last_error())
+        created = (times[0].dwHighDateTime << 32) | times[0].dwLowDateTime
+        yield handle, (created - 116444736000000000) * 100
+    finally:
+        kernel.CloseHandle(handle)
+
+
+def stop_running_mason(engine, saved_at=None):
+    """Return False only when the running service already has the requested style."""
+    executable = engine / "WeaselServer.exe"
+    with running_server(executable) as current:
+        if not current:
+            return True
+        if saved_at is not None and saved_at <= current[1]:
+            return False
+        options = dict(cwd=engine, env=mason_paths.runtime_env(__file__), creationflags=CREATE_NO_WINDOW,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.run([str(executable), "/quit"], timeout=15, check=True, **options)
+        wait = ctypes.WinDLL("kernel32", use_last_error=True).WaitForSingleObject
+        wait.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+        wait.restype = wintypes.DWORD
+        if wait(current[0], 8000) != 0:
+            raise RuntimeError("麻绳服务正在退出，请再次保存并应用。")
+        return True
+
+
+def start_verified_server(engine):
+    executable = engine / "WeaselServer.exe"
+    process = start_server(engine)
+    deadline = time.monotonic() + 8
+    while time.monotonic() < deadline:
+        with running_server(executable) as current:
+            if current:
+                return
+        if process.poll() not in (None, 0):
+            break
+        time.sleep(.1)
+    raise RuntimeError("麻绳服务启动未完成，请再次保存并应用。")
+
+
+def refresh_candidate_appearance(rime_dir, weasel_dir):
+    engine = Path(weasel_dir).resolve()
+    if not (engine / "mason-runtime.json").is_file():
+        return
+    saved_at = (Path(rime_dir) / "weasel.custom.yaml").stat().st_mtime_ns
+    if stop_running_mason(engine, saved_at):
+        start_verified_server(engine)
+
+
+def apply_input_schema(rime_dir, weasel_dir, cfg):
+    """Deploy the selected prism, then update Rime's saved schema while it is stopped."""
+    root, engine = Path(rime_dir), Path(weasel_dir).resolve()
+    state = root / "user.yaml"
+    selected = shuangpin_settings.schema_id(cfg)
+    edits = config_edits(root, cfg)
+    # Validate that the selection can be written before changing the active schema list.
+    shuangpin_settings.select_schema(shuangpin_settings.read(state), selected)
+    folder = config_backup(root)
+    written = []
+    stop_running_mason(engine)
+    try:
+        backups = backup_config([*edits, state], folder)
+        for path, text in edits.items():
+            atomic_text(path, text)
+            written.append(path)
+        written.append(state)  # Deployment also updates the last-build timestamp.
+        ok, error = deploy(engine)
+        if not ok:
+            raise RuntimeError(error)
+        shuangpin_settings.verify_deployment(root, selected)
+        stop_running_mason(engine)
+        state_text = shuangpin_settings.read(state)
+        selection = shuangpin_settings.select_schema(state_text, selected)
+        if selection != state_text:
+            atomic_text(state, selection)
+        start_verified_server(engine)
+    except Exception as error:
+        try:
+            stop_running_mason(engine)
+            for path in reversed(written):
+                saved = backups[path]
+                if saved is None:
+                    if path.exists():
+                        folder.mkdir(parents=True, exist_ok=True)
+                        os.replace(path, folder / ("未应用-" + path.name))
+                else:
+                    temporary = path.with_name(path.name + ".restore-" + uuid.uuid4().hex)
+                    shutil.copy2(saved, temporary)
+                    os.replace(temporary, path)
+            if written:
+                ok, detail = deploy(engine)
+                if not ok:
+                    raise RuntimeError(detail)
+            stop_running_mason(engine)
+            start_verified_server(engine)
+        except Exception as recovery_error:
+            raise RuntimeError("输入方案应用未完成，恢复出错：" + str(recovery_error)) from error
+        raise RuntimeError("输入方案应用未完成，已恢复原设置：" + str(error)) from error
 
 

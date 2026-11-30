@@ -63,7 +63,7 @@ def fixture(target, installed, source):
 
 
 class Rime:
-    def __init__(self, program, user):
+    def __init__(self, program, user, schema=b'rime_frost'):
         program, user = Path(program).resolve(), Path(user).resolve()
         self.directory = os.add_dll_directory(str(program))
         self.lib = c.CDLL(str(program / 'rime.dll'))
@@ -74,6 +74,7 @@ class Rime:
             'RimeCreateSession': (c.c_size_t, []),
             'RimeDestroySession': (c.c_int, [c.c_size_t]),
             'RimeSelectSchema': (c.c_int, [c.c_size_t, c.c_char_p]),
+            'RimeGetCurrentSchema': (c.c_int, [c.c_size_t, c.c_char_p, c.c_size_t]),
             'RimeSetOption': (None, [c.c_size_t, c.c_char_p, c.c_int]),
             'RimeProcessKey': (c.c_int, [c.c_size_t, c.c_int, c.c_int]),
             'RimeClearComposition': (None, [c.c_size_t]),
@@ -102,7 +103,7 @@ class Rime:
         self.lib.RimeSetup(c.byref(traits))
         self.lib.RimeInitialize(c.byref(traits))
         self.session = self.lib.RimeCreateSession()
-        if not self.session or not self.lib.RimeSelectSchema(self.session, b'rime_frost'):
+        if not self.session or (schema is not None and not self.lib.RimeSelectSchema(self.session, schema)):
             raise RuntimeError('Private Rime session or schema initialization failed.')
         self.lib.RimeSetOption(self.session, b'ascii_mode', 0)
         self.lib.RimeSetOption(self.session, b'traditionalization', 0)
@@ -114,6 +115,12 @@ class Rime:
 
     def key(self, value, modifiers=0):
         return bool(self.lib.RimeProcessKey(self.session, ord(value) if isinstance(value, str) else value, modifiers))
+
+    def schema(self):
+        identifier = c.create_string_buffer(128)
+        if not self.lib.RimeGetCurrentSchema(self.session, identifier, len(identifier)):
+            raise RuntimeError('Could not read active Rime schema.')
+        return identifier.value.decode()
 
     def type(self, text):
         for char in text:

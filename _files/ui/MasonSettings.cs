@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
@@ -16,7 +16,9 @@ using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using System.Windows;
 using System.Windows.Automation;
+using System.Windows.Automation.Peers;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Markup;
 using System.Windows.Media;
@@ -24,6 +26,7 @@ using System.Windows.Media.Animation;
 using System.Windows.Media.Effects;
 using System.Windows.Media.Imaging;
 using System.Windows.Shapes;
+using System.Windows.Shell;
 using System.Windows.Threading;
 using Microsoft.Win32;
 using IOPath = System.IO.Path;
@@ -34,8 +37,8 @@ using Mason.Common;
 [assembly: AssemblyTitle("麻绳输入法 · 设置")]
 [assembly: AssemblyProduct("Mason")]
 [assembly: AssemblyDescription("麻绳输入法设置")]
-[assembly: AssemblyVersion("2.4.9.0")]
-[assembly: AssemblyFileVersion("2.4.9.0")]
+[assembly: AssemblyVersion("2.4.11.0")]
+[assembly: AssemblyFileVersion("2.4.11.0")]
 
 namespace Mason {
   // Data checked against FlClash v0.9.3 and its pinned prism_ui dependency.
@@ -57,6 +60,18 @@ namespace Mason {
       brush.Color=target;
       if (Enabled && from!=target) brush.BeginAnimation(SolidColorBrush.ColorProperty,
         new ColorAnimation(from,target,TimeSpan.FromMilliseconds(ms)) {EasingFunction=ease,FillBehavior=FillBehavior.Stop});
+    }
+    public static void Scale(ScaleTransform scale,double target,int duration) {
+      if((double)scale.GetAnimationBaseValue(ScaleTransform.ScaleXProperty)==target)return;
+      double current=scale.ScaleX;
+      scale.BeginAnimation(ScaleTransform.ScaleXProperty,null);
+      scale.BeginAnimation(ScaleTransform.ScaleYProperty,null);
+      scale.ScaleX=scale.ScaleY=target;
+      if(!Enabled || current==target)return;
+      var animation=Number(current,target,duration,FastOutSlowIn);
+      animation.FillBehavior=FillBehavior.Stop;
+      scale.BeginAnimation(ScaleTransform.ScaleXProperty,animation);
+      scale.BeginAnimation(ScaleTransform.ScaleYProperty,animation);
     }
   }
   public sealed class CubicEase : EasingFunctionBase {
@@ -106,6 +121,7 @@ namespace Mason {
     private SettingsWindow owner;
     private Border tint,hover;
     private SolidColorBrush back,fore,line;
+    private readonly ScaleTransform pressScale;
     private static ControlTemplate template=(ControlTemplate)XamlReader.Parse(@"
       <ControlTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml' xmlns:local='clr-namespace:Mason;assembly=Mason.Settings' TargetType='{x:Type Button}'>
         <Grid>
@@ -135,6 +151,11 @@ namespace Mason {
       Cursor=Cursors.Hand;Focusable=true;FocusVisualStyle=FocusStyle(corner);Padding=new Thickness(12,0,12,0);
       back=new SolidColorBrush();fore=new SolidColorBrush();line=new SolidColorBrush();
       Background=back;Foreground=fore;BorderBrush=line;
+      if(kind=="secondary" || kind=="palette"){
+        pressScale=new ScaleTransform(1,1);
+        RenderTransformOrigin=new Point(.5,.5);
+        RenderTransform=pressScale;
+      }
       ApplyColors(false);
       if(text!=null) {
         var stack=new StackPanel {Orientation=Orientation.Horizontal,VerticalAlignment=VerticalAlignment.Center};
@@ -144,21 +165,33 @@ namespace Mason {
       }
       AutomationProperties.SetName(this,text??kind);
       Click+=delegate {if(action!=null)action();};
-      PreviewMouseLeftButtonDown+=delegate {if(tint!=null && IsEnabled){tint.BeginAnimation(OpacityProperty,null);tint.Opacity=.1;}};
+      PreviewMouseLeftButtonDown+=delegate {
+        if(!IsEnabled)return;
+        if(tint!=null){tint.BeginAnimation(OpacityProperty,null);tint.Opacity=.1;}
+        if(pressScale!=null)Motion.Scale(pressScale,.97,100);
+      };
       PreviewMouseLeftButtonUp+=delegate {ReleaseTint();};
       MouseLeave+=delegate {if(hover!=null)hover.Opacity=0;ReleaseTint();};
       MouseEnter+=delegate {if(hover!=null && IsEnabled)hover.Opacity=.04;};
       owner.Buttons.Add(this);
     }
     public override void OnApplyTemplate(){base.OnApplyTemplate();tint=GetTemplateChild("PART_Tint") as Border;hover=GetTemplateChild("PART_Hover") as Border;}
-    private void ReleaseTint(){if(tint!=null)tint.BeginAnimation(OpacityProperty,Motion.Number(tint.Opacity,0,Ink?Motion.InkFadeMs:Motion.TintReleaseMs,Ink?null:Motion.InOut));}
+    private void ReleaseTint(){
+      if(tint!=null && tint.Opacity>0){
+        var fade=Motion.Number(tint.Opacity,0,Ink?Motion.InkFadeMs:Motion.TintReleaseMs,Motion.InOut);
+        fade.FillBehavior=FillBehavior.Stop;
+        tint.Opacity=0;
+        tint.BeginAnimation(OpacityProperty,fade);
+      }
+      if(pressScale!=null)Motion.Scale(pressScale,1,160);
+    }
     public void SetSelected(bool selected){SetSelected(selected,Motion.LookMs,Motion.FastOutSlowIn);}
     public void SetSelected(bool selected,int ms,IEasingFunction ease){Selected=selected;ApplyColors(true,ms,ease);}
     public void ApplyColors(bool animate){ApplyColors(animate,Motion.LookMs,Motion.FastOutSlowIn);}
     public void ApplyColors(bool animate,int ms,IEasingFunction ease) {
       Color b=Kind=="text"?Colors.Transparent:owner.ColorOf(Selected?"selected":"surface");
       if(Kind=="primary")b=owner.ColorOf("primary");
-      if(Kind=="nav")b=Selected?owner.ColorOf("selected"):owner.ColorOf("rail");
+      if(Kind=="nav")b=Colors.Transparent;
       Color f=owner.ColorOf(Kind=="primary"?"onPrimary":"text");
       Color l=owner.ColorOf(Selected?"outline":"line");
       if(animate){Motion.Color(back,b,ms,ease);Motion.Color(fore,f,ms,ease);Motion.Color(line,l,ms,ease);}
@@ -210,9 +243,9 @@ namespace Mason {
     protected override void OnRender(DrawingContext dc) {
       base.OnRender(dc);double width=Math.Max(12,ActualWidth);double x=6+(width-12)*(Value-Minimum)/(Maximum-Minimum),y=ActualHeight/2,half=Math.Min(16,y-2);
       dc.DrawRectangle(Brushes.Transparent,null,new Rect(0,0,width,ActualHeight));
-      dc.DrawRoundedRectangle(owner.BrushOf("track"),null,new Rect(0,y-4,width,8),4,4);
+      dc.DrawRoundedRectangle(owner.BrushOf("sliderTrack"),null,new Rect(0,y-4,width,8),4,4);
       dc.DrawRoundedRectangle(owner.BrushOf("primary"),null,new Rect(0,y-4,Math.Max(4,x),8),4,4);
-      dc.DrawRoundedRectangle(owner.BrushOf("bg"),null,new Rect(x-6,y-half-1,12,half*2+2),6,6);
+      dc.DrawRoundedRectangle(owner.BrushOf("soft"),null,new Rect(x-6,y-half-1,12,half*2+2),6,6);
       dc.DrawRoundedRectangle(owner.BrushOf("primary"),null,new Rect(x-2,y-half,4,half*2),2,2);
       if(IsKeyboardFocused)dc.DrawRoundedRectangle(null,new Pen(owner.BrushOf("muted"),1),new Rect(x-7,y-half-2,14,half*2+4),4,4);
     }
@@ -231,7 +264,6 @@ namespace Mason {
   }
   public sealed class Backend {
     private string script,python;
-    private readonly JavaScriptSerializer json=new JavaScriptSerializer();
     public Backend(string path){script=path;python=FindPython();}
     public static string Quote(string text){return "\""+text.Replace("\"","\\\"")+"\"";}
     private static string FindPython() {
@@ -254,6 +286,7 @@ namespace Mason {
     }
     public Task<Dictionary<string,object>> RunEvents(string action,object payload,Action<Dictionary<string,object>> progress,CancellationToken cancellation) {
       return Task.Run(delegate {
+        var json=new JavaScriptSerializer {MaxJsonLength=Int32.MaxValue};
         var info=new ProcessStartInfo(python,Quote(script)+" "+action) {UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,RedirectStandardOutput=true,RedirectStandardError=true,StandardOutputEncoding=Encoding.UTF8,StandardErrorEncoding=Encoding.UTF8};
         using(var process=Process.Start(info)) {
           using(var registration=cancellation.Register(delegate{try{if(!process.HasExited)process.Kill();}catch(InvalidOperationException){}catch(System.ComponentModel.Win32Exception){}})){
@@ -304,9 +337,103 @@ namespace Mason {
     }
     public void Dispose(){closing=true;var stream=pending;if(stream!=null)try{stream.Dispose();}catch{}if(owned){mutex.ReleaseMutex();owned=false;}mutex.Dispose();}
   }
+  // Keep the list laid out at its full extent and move its visual inside the viewport.
+  internal sealed class SettingsScrollSurface : Decorator, IScrollInfo {
+    public const double LineHeight=16;
+    private readonly TranslateTransform position=new TranslateTransform();
+    private Size viewport;
+    private double extentHeight,offset;
+
+    public SettingsScrollSurface(FrameworkElement content) {
+      ClipToBounds=true;
+      Child=content;
+      content.RenderTransform=position;
+    }
+
+    public ScrollViewer ScrollOwner {get;set;}
+    public bool CanHorizontallyScroll {get;set;}
+    public bool CanVerticallyScroll {get;set;}
+    public double ExtentWidth {get{return viewport.Width;}}
+    public double ExtentHeight {get{return extentHeight;}}
+    public double ViewportWidth {get{return viewport.Width;}}
+    public double ViewportHeight {get{return viewport.Height;}}
+    public double HorizontalOffset {get{return 0;}}
+    public double VerticalOffset {get{return offset;}}
+    public double ScrollableHeight {get{return Math.Max(0,ExtentHeight-ViewportHeight);}}
+
+    protected override Size MeasureOverride(Size available) {
+      Child.Measure(new Size(available.Width,Double.PositiveInfinity));
+      Size desired=Child.DesiredSize;
+      var measured=new Size(Math.Min(available.Width,desired.Width),Math.Min(available.Height,desired.Height));
+      UpdateViewport(Double.IsInfinity(available.Width)?measured.Width:available.Width,measured.Height,desired.Height);
+      return measured;
+    }
+
+    protected override Size ArrangeOverride(Size size) {
+      double fullHeight=Math.Max(size.Height,Child.DesiredSize.Height);
+      Child.Arrange(new Rect(0,0,size.Width,fullHeight));
+      UpdateViewport(size.Width,size.Height,fullHeight);
+      return size;
+    }
+
+    private void UpdateViewport(double width,double height,double contentHeight) {
+      var size=new Size(width,height);
+      if(viewport==size && extentHeight==contentHeight)return;
+      viewport=size;
+      extentHeight=contentHeight;
+      offset=Math.Min(offset,ScrollableHeight);
+      position.Y=-offset;
+      if(ScrollOwner!=null)ScrollOwner.InvalidateScrollInfo();
+    }
+
+    public void SetVerticalOffset(double value) {
+      if(Double.IsNaN(value))return;
+      double next=Math.Max(0,Math.Min(value,ScrollableHeight));
+      if(next==offset)return;
+      offset=next;
+      position.Y=-offset;
+      if(ScrollOwner!=null)ScrollOwner.InvalidateScrollInfo();
+    }
+
+    public void LineUp(){SetVerticalOffset(offset-LineHeight);}
+    public void LineDown(){SetVerticalOffset(offset+LineHeight);}
+    public void PageUp(){SetVerticalOffset(offset-ViewportHeight);}
+    public void PageDown(){SetVerticalOffset(offset+ViewportHeight);}
+    public void MouseWheelUp(){MoveWheel(-1);}
+    public void MouseWheelDown(){MoveWheel(1);}
+    private void MoveWheel(int direction) {
+      int lines=SystemParameters.WheelScrollLines;
+      SetVerticalOffset(offset+direction*(lines<0?ViewportHeight:LineHeight*lines));
+    }
+    public void SetHorizontalOffset(double value){}
+    public void LineLeft(){}
+    public void LineRight(){}
+    public void PageLeft(){}
+    public void PageRight(){}
+    public void MouseWheelLeft(){}
+    public void MouseWheelRight(){}
+
+    public Rect MakeVisible(Visual visual,Rect rectangle) {
+      if(visual==null || rectangle.IsEmpty || !IsAncestorOf(visual))return Rect.Empty;
+      var bounds=visual.TransformToAncestor(this).TransformBounds(rectangle);
+      double before=offset;
+      if(bounds.Top<0 || bounds.Height>ViewportHeight)SetVerticalOffset(offset+bounds.Top);
+      else if(bounds.Bottom>ViewportHeight)SetVerticalOffset(offset+bounds.Bottom-ViewportHeight);
+      bounds.Offset(0,before-offset);
+      bounds.Intersect(new Rect(new Point(),viewport));
+      return bounds;
+    }
+  }
+
   public sealed class SettingsWindow : Window {
-    private const double TitleAreaHeight=72,ActionAreaHeight=80,ListEdgePadding=8;
-    private const double ListFadeExtent=80;
+    private const double CaptionHeight=32,CaptionButtonWidth=46,ResizeEdge=6,ActionAreaHeight=80,ListEdgePadding=8;
+    private const double ListFadeExtent=80,TopFadeExtent=ListFadeExtent-CaptionHeight,FocusInset=TopFadeExtent+ListEdgePadding;
+    private const double HeadingInset=FocusInset/2,SectionGap=19,SectionPadding=14,SectionActionGap=16,GuideRowGap=10;
+    private const string DictionaryProject="https://github.com/gaboolic/rime-frost";
+    private const int ScrollMs=308,WheelMs=150,NavMs=220;
+    private static readonly CubicEase ScrollEase=new CubicEase(.25,.10,.25,1);
+    private static readonly string[] SectionIds={"appearance","maintenance","guide"};
+    private static readonly string[] SectionNames={"外观","输入","关于"};
     public readonly List<SettingsButton> Buttons=new List<SettingsButton>();
     private readonly Dictionary<string,SolidColorBrush> brushes=new Dictionary<string,SolidColorBrush>();
     private readonly Dictionary<string,string> icons=new Dictionary<string,string> {
@@ -315,33 +442,60 @@ namespace Mason {
       {"sun","\ue706"},{"moon","\ue708"},{"add","\ue710"},{"save","\ue74e"},{"update","\ue896"},
       {"check","\ue8fb"},{"folder","\ue8b7"},{"refresh","\ue72c"},{"tools","\ue713"}
     };
-    private readonly string[] names={"晴空蓝","薄雾紫","青松绿","石墨灰"};
-    private readonly string[] palettes={"fluent","violet","sage","graphite"};
-    private readonly string[] light={"#2563EB","#7958D6","#258267","#252525"};
-    private readonly string[] dark={"#89AAFF","#B7A0FF","#83D6BC","#D0D0D0"};
+    private readonly string[] names={"石墨灰","晴空蓝","薄雾紫","青松绿"};
+    private readonly string[] palettes={"graphite","fluent","violet","sage"};
+    private readonly string[] light={"#252525","#2563EB","#7958D6","#258267"};
+    private readonly string[] dark={"#D0D0D0","#89AAFF","#B7A0FF","#83D6BC"};
     private readonly Backend backend;
     private readonly string[] arguments;
     private Dictionary<string,object> cfg=new Dictionary<string,object>{{"scheme","mini_graphite_light"},{"ui_theme","system"},{"radius",10},{"fontsize",14},{"horizontal",false},{"custom_bg","#FFFFFF"},{"custom_fg","#1C2434"},{"custom_hl","#2563EB"}};
-    private Grid root,frame,overlay;
-    private StackPanel list;
+    private Grid root,frame,overlay,notice;
+    private StackPanel list,section,guideSection;
     private ScrollViewer scroll;
+    private SettingsScrollSurface scrollSurface;
+    private readonly GradientStop fadeSolid=new GradientStop(),fadeClear=new GradientStop {Offset=1};
     private Border fadeTop,fadeBottom;
-    private TextBlock title,status,updateLabel;
-    private SettingsButton saveButton,resetButton,updateButton,checkUpdatesButton,systemButton,lightButton,darkButton;
+    private TextBlock status,noticeLabel;
+    private readonly ScaleTransform noticeScale=new ScaleTransform();
+    private readonly DispatcherTimer noticeTimer=new DispatcherTimer {Interval=TimeSpan.FromSeconds(3.2)};
+    private SettingsButton saveButton,resetButton,updateButton,dictionaryProgressButton,checkUpdatesButton,systemButton,lightButton,darkButton;
+    private Grid dictionaryUpdateAction;
     private readonly Dictionary<string,Ellipse> updateBadges=new Dictionary<string,Ellipse>();
     private UpdateFlags updateFlags=new UpdateFlags();
     private System.Windows.Threading.DispatcherTimer updatePoll;
     private CancellationTokenSource updateCancellation;
+    private DictionaryUpdateJob dictionaryJob;
+    private bool checkingUpdates;
     private Grid footerRegion;
-    private Dictionary<string,SettingsButton> nav=new Dictionary<string,SettingsButton>();
+    private readonly Dictionary<string,Border> navIconBoxes=new Dictionary<string,Border>();
+    private readonly Dictionary<string,TextBlock> headings=new Dictionary<string,TextBlock>();
+    private readonly TranslateTransform navPosition=new TranslateTransform();
+    private Canvas navCanvas;
+    private readonly Stopwatch scrollTime=new Stopwatch();
+    private TimeSpan lastScrollFrame;
+    private double scrollFrom,scrollTo;
+    private bool locatingSection,scrolling;
+    private FrameworkElement scrollFocus;
+    private int navigationVersion;
+    private bool rebuildingContent;
     private List<SettingsButton> modes=new List<SettingsButton>();
+    private sealed class PaletteChoice {
+      public SettingsButton Button;
+      public Grid Check;
+      public ScaleTransform Scale;
+      public SolidColorBrush[] Segments;
+    }
+    private readonly List<PaletteChoice> paletteChoices=new List<PaletteChoice>();
     private Canvas preview;
     private string appDir="",programDir="",logDir="",backupDir="";
-    private SettingsSwitch fuzzySwitch,correctionSwitch,learningSwitch;
-    private string page="appearance",rimeDir="",weaselDir="",updateStatus="尚未检查词库更新";
+    private readonly List<SettingsButton> inputMethodChoices=new List<SettingsButton>();
+    private readonly List<SettingsButton> shuangpinChoices=new List<SettingsButton>();
+    private StackPanel shuangpinPanel;
+    private readonly List<SettingsButton> fuzzyChoices=new List<SettingsButton>();
+    private SettingsSwitch correctionSwitch,learningSwitch,autonomousSwitch,cloudSwitch,emojiSwitch;
+    private string page="appearance",lastEditablePage="appearance",rimeDir="",weaselDir="";
     private string statusText="正在读取设置…";
     private bool ready=false;
-    private bool animatePaletteCheck;
     private bool systemDark=ReadSystemDark();
     public bool Busy=false;
     private TaskCompletionSource<bool> modalResult;
@@ -358,17 +512,27 @@ namespace Mason {
       string backendPath=IOPath.GetFullPath(IOPath.Combine(AppDomain.CurrentDomain.BaseDirectory,"..","scripts","settings_backend.py"));
       for(int i=0;i<args.Length-1;i++){if(args[i]=="--backend")backendPath=args[i+1];if(args[i]=="--qa")qaFolder=args[i+1];}
       backend=new Backend(backendPath);
-      Title="麻绳输入法 · 设置";Width=908;Height=740;MinWidth=760;MinHeight=600;WindowStartupLocation=WindowStartupLocation.CenterScreen;
+      Title="设置";Width=908;Height=740;MinWidth=760;MinHeight=600;WindowStartupLocation=WindowStartupLocation.CenterScreen;
       FontFamily=new FontFamily("Segoe UI, Microsoft YaHei UI");FontSize=14;UseLayoutRounding=true;
       TextOptions.SetTextRenderingMode(this,TextRenderingMode.Grayscale);
       TextOptions.SetTextFormattingMode(this,TextFormattingMode.Display);
-      InitBrushes();BuildShell();
+      InitBrushes();UpdateFadeColors(false);BuildShell();
       SystemEvents.UserPreferenceChanged+=SystemPreferenceChanged;
-      Closed+=delegate{SystemEvents.UserPreferenceChanged-=SystemPreferenceChanged;if(updatePoll!=null)updatePoll.Stop();};
+      SourceInitialized+=delegate{SetNativeTheme();};
+      Closed+=delegate{SystemEvents.UserPreferenceChanged-=SystemPreferenceChanged;if(updatePoll!=null)updatePoll.Stop();noticeTimer.Stop();CancelScrollNavigation();};
       Loaded+=async delegate {await Initialize();};
-      Closing+=delegate(object sender,CancelEventArgs e){if(Busy){e.Cancel=true;SetStatus("操作仍在进行，完成后可以关闭窗口。");}};
+      Closing+=delegate(object sender,CancelEventArgs e){
+        if(!Busy)return;
+        e.Cancel=true;
+        if(dictionaryJob==null && !checkingUpdates)SetStatus("操作仍在进行，完成后可以关闭窗口。");
+      };
       PreviewKeyDown+=async delegate(object sender,KeyEventArgs e){
-        if(e.Key==Key.Escape && modalResult!=null){e.Handled=true;await Dismiss(false);}
+        if(e.Key==Key.Escape && modalResult!=null){
+          e.Handled=true;
+          if(dictionaryJob!=null && dictionaryJob.Dialog==modalResult.Task)CancelDictionaryUpdate(dictionaryJob);
+          else await Dismiss(false);
+          return;
+        }
         if(modalResult!=null)return;
         if(e.Key==Key.S && Keyboard.Modifiers==ModifierKeys.Control){e.Handled=true;await Save();}
       };
@@ -376,79 +540,248 @@ namespace Mason {
     private string ThemeMode {get{return Convert.ToString(cfg["ui_theme"]);}}
     private bool IsDark {get{return ThemeMode=="system"?systemDark:ThemeMode=="dark";}}
     private static bool ReadSystemDark(){try{using(var key=Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"))return key!=null && Convert.ToInt32(key.GetValue("AppsUseLightTheme",1))==0;}catch{return false;}}
-    private void SystemPreferenceChanged(object sender,UserPreferenceChangedEventArgs e){if(!Dispatcher.HasShutdownStarted)Dispatcher.BeginInvoke(new Action(delegate{bool value=ReadSystemDark();if(value==systemDark)return;systemDark=value;if(ThemeMode=="system"){double offset=scroll.VerticalOffset;ApplyTheme(true);BuildPage();Dispatcher.BeginInvoke(new Action(delegate{scroll.ScrollToVerticalOffset(offset);}));}}));}
+    private void SystemPreferenceChanged(object sender,UserPreferenceChangedEventArgs e){if(!Dispatcher.HasShutdownStarted)Dispatcher.BeginInvoke(new Action(delegate{bool value=ReadSystemDark();if(value==systemDark)return;systemDark=value;if(ThemeMode=="system")ApplyTheme(true);}));}
     public Color ColorOf(string key) {
-      var values=IsDark?new Dictionary<string,string>{{"bg","#171717"},{"rail","#202020"},{"surface","#242424"},{"soft","#2D2D2D"},{"text","#EFEFEF"},{"muted","#BDBDBD"},{"line","#424242"},{"outline","#A8A8A8"},{"primary","#E6E6E6"},{"onPrimary","#171717"},{"selected","#454545"},{"track","#2D2D2D"},{"dialog","#303030"},{"scroll","#777777"},{"scrollHover","#A0A0A0"}}:
-        new Dictionary<string,string>{{"bg","#F9F9F9"},{"rail","#EEEEEE"},{"surface","#F3F3F3"},{"soft","#EFEFEF"},{"text","#202020"},{"muted","#555555"},{"line","#E0E0E0"},{"outline","#5C5C5C"},{"primary","#202020"},{"onPrimary","#FFFFFF"},{"selected","#D5D5D5"},{"track","#F0F0F0"},{"dialog","#E8E8E8"},{"scroll","#B0B0B0"},{"scrollHover","#858585"}};
+      var values=IsDark?new Dictionary<string,string>{{"bg","#171717"},{"rail","#202020"},{"surface","#242424"},{"soft","#2D2D2D"},{"text","#EFEFEF"},{"muted","#BDBDBD"},{"line","#424242"},{"outline","#A8A8A8"},{"primary","#E6E6E6"},{"onPrimary","#171717"},{"selected","#454545"},{"track","#2D2D2D"},{"dialog","#303030"},{"scroll","#777777"},{"scrollHover","#A0A0A0"},{"navIcon","#999999"}}:
+        new Dictionary<string,string>{{"bg","#F9F9F9"},{"rail","#EEEEEE"},{"surface","#F3F3F3"},{"soft","#EFEFEF"},{"text","#202020"},{"muted","#555555"},{"line","#E0E0E0"},{"outline","#5C5C5C"},{"primary","#202020"},{"onPrimary","#FFFFFF"},{"selected","#D5D5D5"},{"track","#F0F0F0"},{"dialog","#E8E8E8"},{"scroll","#B0B0B0"},{"scrollHover","#858585"},{"navIcon","#666666"}};
       values["switchTrack"]=IsDark?"#3A3A3A":"#E1E1E1";values["switchOutline"]=IsDark?"#A0A0A0":"#797979";
+      values["correction"]=IsDark?"#F07E86":"#D94B54";
+      values["sliderTrack"]=IsDark?"#202020":"#D6D6D6";
       return Parse(values[key]);
     }
     public static Color Parse(string color){return (Color)ColorConverter.ConvertFromString(color);}
-    private void InitBrushes(){foreach(string key in new[]{"bg","rail","surface","soft","text","muted","line","outline","primary","onPrimary","selected","track","dialog","switchTrack","switchOutline"})brushes[key]=new SolidColorBrush(ColorOf(key));}
+    private void InitBrushes(){foreach(string key in new[]{"bg","rail","surface","soft","text","muted","line","outline","primary","onPrimary","selected","track","dialog","switchTrack","switchOutline","correction","sliderTrack","navIcon"})brushes[key]=new SolidColorBrush(ColorOf(key));}
     public SolidColorBrush BrushOf(string key){return brushes[key];}
     public TextBlock Text(string value,double size,string color) {return new TextBlock {Text=value,FontSize=size,Foreground=BrushOf(color),VerticalAlignment=VerticalAlignment.Center,TextWrapping=TextWrapping.Wrap};}
     public TextBlock Glyph(string key,double size,Brush color,Thickness margin){return new TextBlock {Text=icons[key],FontFamily=new FontFamily("Segoe MDL2 Assets"),FontSize=size,Foreground=color,Margin=margin,VerticalAlignment=VerticalAlignment.Center,HorizontalAlignment=HorizontalAlignment.Center};}
     private SettingsButton Btn(string text,Action action,double width,string kind,string icon,bool selected,double height){return new SettingsButton(this,text,action,width,kind,icon,selected,height);}
+    private SettingsButton SectionAction(string caption,Action action){
+      var button=Btn(caption,action,146,"secondary",null,false,44);
+      button.HorizontalAlignment=HorizontalAlignment.Left;
+      button.Margin=new Thickness(0,0,12,0);
+      return button;
+    }
     private Ellipse UpdateDot(string id){var dot=new Ellipse {Width=9,Height=9,Fill=new SolidColorBrush(Color.FromRgb(0xDD,0x78,0x82)),HorizontalAlignment=HorizontalAlignment.Right,VerticalAlignment=VerticalAlignment.Top,IsHitTestVisible=false,Visibility=Visibility.Collapsed};AutomationProperties.SetName(dot,"有可用更新");updateBadges[id]=dot;return dot;}
     private Grid BadgeButton(SettingsButton button,string id){var grid=new Grid {Width=button.Width,Height=button.Height,HorizontalAlignment=button.HorizontalAlignment,Margin=button.Margin};button.Margin=new Thickness(0);grid.Children.Add(button);var dot=UpdateDot(id);dot.Margin=new Thickness(0,1,3,0);grid.Children.Add(dot);return grid;}
     private void RefreshUpdateIndicators(){
       updateFlags=UpdateIndicators.Load(rimeDir,Convert.ToString(ReadProjectInfo()["version"]));
-      foreach(var item in updateBadges){bool available=item.Key=="nav-guide" || item.Key=="check-updates"?updateFlags.Application:updateFlags.Dictionary;item.Value.Visibility=available?Visibility.Visible:Visibility.Collapsed;}
-      if(updateLabel!=null && !Busy)updateLabel.Text=updateFlags.Dictionary?"发现新版词库 "+updateFlags.DictionaryVersion+" · 可以更新":updateStatus;
+      foreach(var item in updateBadges){
+        bool available=item.Key=="nav-guide"?(updateFlags.Application || updateFlags.Dictionary):
+          item.Key=="check-updates"?updateFlags.Application:updateFlags.Dictionary;
+        item.Value.Visibility=available?Visibility.Visible:Visibility.Collapsed;
+      }
     }
-    private void LocateUpdateButton(string target){Navigate(target);Dispatcher.BeginInvoke(new Action(delegate{scroll.ScrollToBottom();var button=target=="guide"?checkUpdatesButton:updateButton;if(button!=null)button.Focus();}),System.Windows.Threading.DispatcherPriority.Loaded);}
+    private void LocateUpdateButton(bool dictionary){
+      var action=dictionaryProgressButton.Visibility==Visibility.Visible?dictionaryProgressButton:updateButton;
+      ScrollToSection("guide",dictionary?action:checkUpdatesButton);
+    }
+
+    private void BuildCaption() {
+      WindowChrome.SetWindowChrome(this,new WindowChrome {
+        CaptionHeight=CaptionHeight-ResizeEdge,ResizeBorderThickness=new Thickness(ResizeEdge),
+        GlassFrameThickness=new Thickness(0),CornerRadius=new CornerRadius(0)
+      });
+      var caption=new Grid {Background=BrushOf("rail")};
+      var label=Text(Title,12,"text");
+      label.Margin=new Thickness(16,0,0,0);
+      label.HorizontalAlignment=HorizontalAlignment.Left;
+      caption.Children.Add(label);
+      var actions=new StackPanel {Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right};
+      caption.Children.Add(actions);
+      var template=(ControlTemplate)XamlReader.Parse(@"
+        <ControlTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation'
+                         xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml' TargetType='Button'>
+          <Grid Background='Transparent'>
+            <Border x:Name='Hover' Background='{TemplateBinding Foreground}' Opacity='0'/>
+            <ContentPresenter HorizontalAlignment='Center' VerticalAlignment='Center'/>
+          </Grid>
+          <ControlTemplate.Triggers>
+            <Trigger Property='IsMouseOver' Value='True'><Setter TargetName='Hover' Property='Opacity' Value='.09'/></Trigger>
+            <Trigger Property='IsPressed' Value='True'><Setter TargetName='Hover' Property='Opacity' Value='.15'/></Trigger>
+            <MultiTrigger><MultiTrigger.Conditions><Condition Property='IsMouseOver' Value='True'/><Condition Property='Tag' Value='Close'/></MultiTrigger.Conditions>
+              <Setter TargetName='Hover' Property='Background' Value='#C42B1C'/>
+              <Setter TargetName='Hover' Property='Opacity' Value='1'/>
+              <Setter Property='Foreground' Value='White'/>
+            </MultiTrigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>");
+      var minimize=CaptionButton(template,"\ue921","最小化",delegate{SystemCommands.MinimizeWindow(this);});
+      var maximize=CaptionButton(template,"\ue922","最大化",delegate{
+        if(WindowState==WindowState.Maximized)SystemCommands.RestoreWindow(this);else SystemCommands.MaximizeWindow(this);
+      });
+      StateChanged+=delegate {
+        bool maximized=WindowState==WindowState.Maximized;
+        maximize.Content=maximized?"\ue923":"\ue922";
+        maximize.ToolTip=maximized?"还原":"最大化";
+        AutomationProperties.SetName(maximize,(string)maximize.ToolTip);
+      };
+      var close=CaptionButton(template,"\ue8bb","关闭",delegate{SystemCommands.CloseWindow(this);});
+      close.Tag="Close";
+      actions.Children.Add(minimize);actions.Children.Add(maximize);actions.Children.Add(close);
+      caption.Children.Add(new Border {Height=1,Background=BrushOf("line"),Opacity=.5,VerticalAlignment=VerticalAlignment.Bottom,IsHitTestVisible=false});
+      root.Children.Add(caption);
+    }
+
+    private Button CaptionButton(ControlTemplate template,string glyph,string label,Action action) {
+      var button=new Button {
+        Width=CaptionButtonWidth,Height=CaptionHeight,Content=glyph,Template=template,
+        Foreground=BrushOf("text"),FontFamily=new FontFamily("Segoe MDL2 Assets"),FontSize=10,
+        Focusable=false,ToolTip=label
+      };
+      AutomationProperties.SetName(button,label);
+      WindowChrome.SetIsHitTestVisibleInChrome(button,true);
+      button.Click+=delegate{action();};
+      return button;
+    }
+
     private void BuildShell() {
       root=new Grid {Background=BrushOf("bg")};Content=root;
-      frame=new Grid();root.Children.Add(frame);frame.ColumnDefinitions.Add(new ColumnDefinition {Width=new GridLength(80)});frame.ColumnDefinitions.Add(new ColumnDefinition());
+      root.RowDefinitions.Add(new RowDefinition {Height=new GridLength(CaptionHeight)});
+      root.RowDefinitions.Add(new RowDefinition());
+      BuildCaption();
+      frame=new Grid();Grid.SetRow(frame,1);root.Children.Add(frame);frame.ColumnDefinitions.Add(new ColumnDefinition {Width=new GridLength(80)});frame.ColumnDefinitions.Add(new ColumnDefinition());
       var rail=new Grid {Background=BrushOf("rail")};frame.Children.Add(rail);
-      var navigation=new StackPanel {Margin=new Thickness(0,10,0,0)};rail.Children.Add(navigation);
-      foreach(var data in new[]{new[]{"appearance","外观"},new[]{"maintenance","输入"},new[]{"guide","指南"}}){
-        string id=data[0];var container=new StackPanel {Margin=new Thickness(4,2,4,2)};
-        var button=Btn(null,delegate{Navigate(id);},72,"nav",null,page==id,66);button.Padding=new Thickness(0);
-        var contents=new StackPanel();var iconBox=new Border {Width=56,Height=32,CornerRadius=new CornerRadius(16),Margin=new Thickness(0,3,0,4),Background=page==id?BrushOf("selected"):Brushes.Transparent};
-        var iconGrid=new Grid();iconGrid.Children.Add(new NavigationIcon(id,new SolidColorBrush(Color.FromRgb(0x66,0x66,0x66))));if(id=="guide" || id=="maintenance"){var dot=UpdateDot("nav-"+id);dot.Margin=new Thickness(0,0,3,0);iconGrid.Children.Add(dot);}iconBox.Child=iconGrid;contents.Children.Add(iconBox);contents.Children.Add(Text(data[1],12,"text"));
+      navCanvas=new Canvas {IsHitTestVisible=false};
+      var navPill=new Border {Width=56,Height=32,CornerRadius=new CornerRadius(16),Background=BrushOf("selected"),RenderTransform=navPosition};
+      Canvas.SetLeft(navPill,12);navCanvas.Children.Add(navPill);rail.Children.Add(navCanvas);
+      var navigation=new StackPanel {Margin=new Thickness(0,6,0,0)};rail.Children.Add(navigation);
+      for(int i=0;i<SectionIds.Length;i++){
+        string id=SectionIds[i],label=SectionNames[i];var container=new StackPanel {Margin=new Thickness(4,2,4,2)};
+        var button=Btn(null,delegate{Navigate(id);},72,"nav",null,false,66);button.Padding=new Thickness(0);
+        AutomationProperties.SetName(button,label);
+        var contents=new StackPanel();var iconBox=new Border {Width=56,Height=32,Margin=new Thickness(0,3,0,4)};
+        var iconGrid=new Grid();iconGrid.Children.Add(new NavigationIcon(id,BrushOf("navIcon")));if(id=="guide"){var dot=UpdateDot("nav-guide");dot.Margin=new Thickness(0,0,3,0);iconGrid.Children.Add(dot);}iconBox.Child=iconGrid;contents.Children.Add(iconBox);contents.Children.Add(Text(label,12,"text"));
         ((TextBlock)contents.Children[1]).TextAlignment=TextAlignment.Center;
-        button.Content=contents;container.Children.Add(button);navigation.Children.Add(container);nav[id]=button;
+        button.Content=contents;container.Children.Add(button);navigation.Children.Add(container);navIconBoxes[id]=iconBox;
       }
+      navigation.Loaded+=delegate{MoveNavPill(false);};
       var mark=Text("Mason",10,"muted");mark.HorizontalAlignment=HorizontalAlignment.Center;mark.VerticalAlignment=VerticalAlignment.Bottom;mark.Margin=new Thickness(0,0,0,20);rail.Children.Add(mark);
       var main=new Grid();Grid.SetColumn(main,1);frame.Children.Add(main);
-      main.RowDefinitions.Add(new RowDefinition {Height=new GridLength(TitleAreaHeight)});main.RowDefinitions.Add(new RowDefinition());main.RowDefinitions.Add(new RowDefinition {Height=new GridLength(ActionAreaHeight)});
-      var headerRegion=new Grid {Background=Brushes.Transparent};Panel.SetZIndex(headerRegion,1);main.Children.Add(headerRegion);
-      var head=new Grid {Margin=new Thickness(16,0,16,0),Background=Brushes.Transparent};headerRegion.Children.Add(head);
-      title=Text("外观",24,"text");title.HorizontalAlignment=HorizontalAlignment.Left;head.Children.Add(title);
-      scroll=new ScrollViewer {VerticalScrollBarVisibility=ScrollBarVisibility.Auto,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled,Padding=new Thickness(16,0,16,0)};
+      scroll=new ScrollViewer {VerticalScrollBarVisibility=ScrollBarVisibility.Auto,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled,Padding=new Thickness(16,0,16,0),PanningMode=PanningMode.VerticalOnly,CanContentScroll=true};
       InstallScrollStyle();
-      scroll.Loaded+=delegate{UpdateEdgeFade();};scroll.ScrollChanged+=delegate{UpdateEdgeFade();};scroll.SizeChanged+=delegate{UpdateEdgeFade();};
-      var scrollingArea=new Grid {ClipToBounds=true};Grid.SetRowSpan(scrollingArea,3);main.Children.Add(scrollingArea);scrollingArea.Children.Add(scroll);
-      fadeTop=new Border {Height=ListFadeExtent,Background=BrushOf("bg"),VerticalAlignment=VerticalAlignment.Top,Margin=new Thickness(0,0,10,0),IsHitTestVisible=false,OpacityMask=new LinearGradientBrush(Colors.White,Colors.Transparent,new Point(0,0),new Point(0,1))};
-      fadeBottom=new Border {Height=ListFadeExtent,Background=BrushOf("bg"),VerticalAlignment=VerticalAlignment.Bottom,Margin=new Thickness(0,0,10,0),IsHitTestVisible=false,OpacityMask=new LinearGradientBrush(Colors.Transparent,Colors.White,new Point(0,0),new Point(0,1))};
-      scrollingArea.Children.Add(fadeTop);scrollingArea.Children.Add(fadeBottom);list=new StackPanel {Margin=new Thickness(0,TitleAreaHeight+ListEdgePadding,0,ActionAreaHeight+ListEdgePadding)};scroll.Content=list;
-      footerRegion=new Grid {Background=Brushes.Transparent};Grid.SetRow(footerRegion,2);Panel.SetZIndex(footerRegion,1);main.Children.Add(footerRegion);
+      scroll.ScrollChanged+=delegate(object sender,ScrollChangedEventArgs e){
+        if(e.OriginalSource!=scroll)return;
+        UpdateScrollFades();
+        if(!locatingSection && !rebuildingContent)SyncSection();
+      };
+      scroll.SizeChanged+=delegate{SizeGuideSection();};
+      scroll.PreviewMouseWheel+=ScrollWheel;
+      scroll.PreviewMouseLeftButtonDown+=delegate{InterruptScrollNavigation();};
+      scroll.PreviewTouchDown+=delegate{InterruptScrollNavigation();};
+      scroll.PreviewKeyDown+=delegate(object sender,KeyEventArgs e){
+        if(e.Key==Key.Up || e.Key==Key.Down || e.Key==Key.PageUp || e.Key==Key.PageDown || e.Key==Key.Home || e.Key==Key.End)InterruptScrollNavigation();
+      };
+      var scrollingArea=new Grid {ClipToBounds=true};main.Children.Add(scrollingArea);scrollingArea.Children.Add(scroll);
+      fadeTop=new Border {Height=TopFadeExtent,Background=FadeBrush(true),VerticalAlignment=VerticalAlignment.Top,Margin=new Thickness(0,0,10,0),IsHitTestVisible=false,Opacity=0};
+      fadeBottom=new Border {Height=ListFadeExtent,Background=FadeBrush(false),VerticalAlignment=VerticalAlignment.Bottom,Margin=new Thickness(0,0,10,0),IsHitTestVisible=false,Opacity=0};
+      scrollingArea.Children.Add(fadeTop);scrollingArea.Children.Add(fadeBottom);
+      list=new StackPanel {Margin=new Thickness(0,HeadingInset,0,ActionAreaHeight+ListEdgePadding)};
+      scrollSurface=new SettingsScrollSurface(list);
+      scroll.Content=scrollSurface;
+      footerRegion=new Grid {Height=ActionAreaHeight,VerticalAlignment=VerticalAlignment.Bottom};main.Children.Add(footerRegion);
       var foot=new Grid {Margin=new Thickness(16,8,16,16),Background=Brushes.Transparent};footerRegion.Children.Add(foot);
       foot.ColumnDefinitions.Add(new ColumnDefinition());foot.ColumnDefinitions.Add(new ColumnDefinition {Width=GridLength.Auto});
       status=Text(statusText,12,"muted");status.Margin=new Thickness(0,0,20,0);status.HorizontalAlignment=HorizontalAlignment.Left;foot.Children.Add(status);
       var actions=new StackPanel {Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right};Grid.SetColumn(actions,1);foot.Children.Add(actions);
       resetButton=Btn("恢复默认",Reset,100,"text",null,false,48);resetButton.Margin=new Thickness(0,0,12,0);actions.Children.Add(resetButton);
+      resetButton.ToolTip="恢复外观默认设置";
       saveButton=Btn("保存并应用",async delegate{await Save();},136,"primary",null,false,48);
       saveButton.Effect=new DropShadowEffect {Color=Colors.Black,BlurRadius=5,Opacity=.13,ShadowDepth=2};actions.Children.Add(saveButton);
-      overlay=new Grid {Visibility=Visibility.Collapsed};root.Children.Add(overlay);
+      overlay=new Grid {Visibility=Visibility.Collapsed};Grid.SetRow(overlay,1);root.Children.Add(overlay);
       KeyboardNavigation.SetTabNavigation(overlay,KeyboardNavigationMode.Cycle);
       KeyboardNavigation.SetControlTabNavigation(overlay,KeyboardNavigationMode.Cycle);
       FocusManager.SetIsFocusScope(overlay,true);
-      BuildPage();
+      BuildNotice();
+      BuildContent();
+    }
+    private void BuildNotice(){
+      notice=new Grid {
+        HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Top,
+        Margin=new Thickness(16,10,16,0),MinWidth=192,MaxWidth=520,MinHeight=38,
+        RenderTransform=noticeScale,RenderTransformOrigin=new Point(.5,0),
+        IsHitTestVisible=false,Visibility=Visibility.Collapsed
+      };
+      notice.Children.Add(new SmoothSurface {
+        Fill=Brushes.White,Stroke=new SolidColorBrush(Parse("#E0E0E0")),
+        StrokeWidth=new Thickness(1),Radius=new CornerRadius(19)
+      });
+      noticeLabel=new TextBlock {
+        FontSize=14,Foreground=new SolidColorBrush(Parse("#202020")),Margin=new Thickness(18,8,18,8),
+        TextAlignment=TextAlignment.Center,TextWrapping=TextWrapping.Wrap,VerticalAlignment=VerticalAlignment.Center
+      };
+      AutomationProperties.SetLiveSetting(noticeLabel,AutomationLiveSetting.Polite);
+      notice.Children.Add(noticeLabel);
+      Grid.SetRow(notice,1);
+      root.Children.Add(notice);
+      noticeTimer.Tick+=delegate{HideNotice();};
+    }
+    private void HideNotice(){
+      noticeTimer.Stop();
+      notice.Visibility=Visibility.Collapsed;
+    }
+    private void ShowNotice(string message,bool autoDismiss=true){
+      noticeTimer.Stop();
+      noticeLabel.Text=message;
+      notice.BeginAnimation(OpacityProperty,null);
+      noticeScale.BeginAnimation(ScaleTransform.ScaleXProperty,null);
+      noticeScale.BeginAnimation(ScaleTransform.ScaleYProperty,null);
+      notice.Visibility=Visibility.Visible;
+      if(Motion.Enabled){
+        // Match the candidate window's 200 ms entrance and cubic ease-out.
+        TimeSpan peak=TimeSpan.FromMilliseconds(200.0*160/300);
+        var ease=new System.Windows.Media.Animation.CubicEase {EasingMode=EasingMode.EaseOut};
+        notice.BeginAnimation(OpacityProperty,new DoubleAnimation(.4,1,peak) {EasingFunction=ease,FillBehavior=FillBehavior.Stop});
+        var scale=new DoubleAnimationUsingKeyFrames {FillBehavior=FillBehavior.Stop};
+        scale.KeyFrames.Add(new DiscreteDoubleKeyFrame(.9,KeyTime.FromTimeSpan(TimeSpan.Zero)));
+        scale.KeyFrames.Add(new EasingDoubleKeyFrame(1.1,KeyTime.FromTimeSpan(peak),ease));
+        scale.KeyFrames.Add(new EasingDoubleKeyFrame(1,KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(200)),ease));
+        noticeScale.BeginAnimation(ScaleTransform.ScaleXProperty,scale);
+        noticeScale.BeginAnimation(ScaleTransform.ScaleYProperty,scale);
+      }
+      var peer=UIElementAutomationPeer.CreatePeerForElement(noticeLabel);
+      if(peer!=null)peer.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
+      if(autoDismiss)noticeTimer.Start();
+    }
+    private LinearGradientBrush FadeBrush(bool top) {
+      return new LinearGradientBrush {
+        StartPoint=new Point(0,top?0:1),EndPoint=new Point(0,top?1:0),
+        GradientStops=new GradientStopCollection {fadeSolid,fadeClear}
+      };
+    }
+    private void UpdateScrollFades() {
+      double offset=scrollSurface.VerticalOffset;
+      fadeTop.Opacity=Math.Min(1,offset/12);
+      fadeBottom.Opacity=Math.Max(0,Math.Min(1,(scrollSurface.ScrollableHeight-offset)/12));
+    }
+    private void UpdateFadeColors(bool animate) {
+      Color color=ColorOf("rail");
+      SetFadeColor(fadeSolid,color,animate);
+      color.A=0;
+      SetFadeColor(fadeClear,color,animate);
+    }
+    private static void SetFadeColor(GradientStop stop,Color target,bool animate) {
+      Color previous=stop.Color;
+      stop.BeginAnimation(GradientStop.ColorProperty,null);
+      stop.Color=target;
+      if(animate && Motion.Enabled && previous!=target)stop.BeginAnimation(GradientStop.ColorProperty,
+        new ColorAnimation(previous,target,TimeSpan.FromMilliseconds(Motion.ThemeMs)) {
+          EasingFunction=Motion.FastOutSlowIn,FillBehavior=FillBehavior.Stop
+        });
     }
     private void InstallScrollStyle(){
       UpdateScrollColors();
-      scroll.Resources["RimeScrollTrackMargin"]=new Thickness(0,TitleAreaHeight+4,0,ActionAreaHeight+4);
+      scroll.Resources["RimeScrollTrackMargin"]=new Thickness(0,4,0,ActionAreaHeight+4);
       scroll.Resources[typeof(System.Windows.Controls.Primitives.ScrollBar)]=(Style)XamlReader.Parse(@"
-        <Style xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml' xmlns:local='clr-namespace:Mason;assembly=Mason.Settings' TargetType='{x:Type ScrollBar}'>
+        <Style xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml' xmlns:local='clr-namespace:Mason;assembly=Mason.Settings' xmlns:sys='clr-namespace:System;assembly=mscorlib' TargetType='{x:Type ScrollBar}'>
           <Setter Property='Width' Value='10'/><Setter Property='Background' Value='Transparent'/><Setter Property='Focusable' Value='False'/>
           <Setter Property='Template'><Setter.Value><ControlTemplate TargetType='{x:Type ScrollBar}'>
             <Grid Width='10' Margin='{DynamicResource RimeScrollTrackMargin}'>
               <Track x:Name='PART_Track' Orientation='Vertical' IsDirectionReversed='True' Minimum='{TemplateBinding Minimum}' Maximum='{TemplateBinding Maximum}' Value='{TemplateBinding Value}' ViewportSize='{TemplateBinding ViewportSize}'>
+                <!-- Track uses half this resource as its minimum thumb length. -->
+                <Track.Resources><sys:Double x:Key='{x:Static SystemParameters.VerticalScrollBarButtonHeightKey}'>80</sys:Double></Track.Resources>
                 <Track.DecreaseRepeatButton><RepeatButton Command='{x:Static ScrollBar.PageUpCommand}' Focusable='False'><RepeatButton.Template><ControlTemplate><Border Background='Transparent'/></ControlTemplate></RepeatButton.Template></RepeatButton></Track.DecreaseRepeatButton>
-                <Track.Thumb><Thumb MinHeight='40' Cursor='Arrow'><Thumb.Template><ControlTemplate TargetType='{x:Type Thumb}'>
-                  <local:SmoothSurface x:Name='Shape' Fill='{DynamicResource RimeScrollThumb}' Radius='4' Margin='2,0'/>
+                <Track.Thumb><Thumb Cursor='Arrow'><Thumb.Template><ControlTemplate TargetType='{x:Type Thumb}'>
+                  <local:SmoothSurface x:Name='Shape' Fill='{DynamicResource RimeScrollThumb}' Radius='3' Margin='2,1'/>
                   <ControlTemplate.Triggers><Trigger Property='IsMouseOver' Value='True'><Setter TargetName='Shape' Property='Fill' Value='{DynamicResource RimeScrollHover}'/></Trigger></ControlTemplate.Triggers>
                 </ControlTemplate></Thumb.Template></Thumb></Track.Thumb>
                 <Track.IncreaseRepeatButton><RepeatButton Command='{x:Static ScrollBar.PageDownCommand}' Focusable='False'><RepeatButton.Template><ControlTemplate><Border Background='Transparent'/></ControlTemplate></RepeatButton.Template></RepeatButton></Track.IncreaseRepeatButton>
@@ -458,26 +791,156 @@ namespace Mason {
         </Style>");
     }
     private void UpdateScrollColors(){scroll.Resources["RimeScrollThumb"]=new SolidColorBrush(ColorOf("scroll"));scroll.Resources["RimeScrollHover"]=new SolidColorBrush(ColorOf("scrollHover"));}
-    private void UpdateEdgeFade(){
-      if(fadeTop==null || fadeBottom==null)return;
-      // Keep the approved edge masks active, including the list's start and end.
-      fadeTop.Opacity=1;
-      fadeBottom.Opacity=1;
+    private void BuildContent() {
+      double offset=scrollSurface.VerticalOffset;
+      bool keepSection=list.IsArrangeValid && headings.ContainsKey(page);
+      if(keepSection)offset-=SectionOffset(headings[page]);
+      CancelScrollNavigation();
+      rebuildingContent=true;
+      try {
+        list.Children.Clear();PruneButtons();headings.Clear();modes.Clear();inputMethodChoices.Clear();shuangpinChoices.Clear();fuzzyChoices.Clear();paletteChoices.Clear();
+        StartSection(0);BuildAppearance();
+        StartSection(1);BuildMaintenance();
+        StartSection(2);guideSection=section;BuildAbout();
+        SizeGuideSection();
+        if(checkingUpdates || dictionaryJob!=null)EnableDictionaryControls(false);
+        RefreshUpdateIndicators();
+        if(scroll.IsLoaded){
+          scroll.UpdateLayout();
+          scrollSurface.SetVerticalOffset(keepSection?SectionOffset(headings[page])+offset:offset);
+        }
+      } finally {rebuildingContent=false;}
+      if(scroll.IsLoaded)SyncSection();
     }
-    private void BuildPage() {
-      list.Children.Clear();PruneButtons();preview=null;updateLabel=null;updateButton=null;fuzzySwitch=null;correctionSwitch=null;learningSwitch=null;modes.Clear();
-      title.Text=page=="appearance"?"外观":page=="maintenance"?"输入":"使用指南";
-      footerRegion.Visibility=page=="guide"?Visibility.Collapsed:Visibility.Visible;
-      scroll.Resources["RimeScrollTrackMargin"]=new Thickness(0,TitleAreaHeight+4,0,page=="guide"?4:ActionAreaHeight+4);
-      checkUpdatesButton=null;
-      if(page=="appearance")BuildAppearance();else if(page=="maintenance")BuildMaintenance();else BuildGuide();
-      animatePaletteCheck=false;
-      foreach(var item in nav){item.Value.Selected=false;item.Value.ApplyColors(false);var stack=item.Value.Content as StackPanel;var pill=stack.Children[0] as Border;pill.Background=item.Key==page?BrushOf("selected"):Brushes.Transparent;}
+    private void StartSection(int index) {
+      section=new StackPanel {Margin=new Thickness(0,index==0?0:SectionGap,0,0)};
+      list.Children.Add(section);
+      var heading=Text(SectionNames[index],24,"text");
+      heading.FontWeight=FontWeights.Bold;
+      heading.Margin=new Thickness(SectionPadding,0,0,14);
+      headings.Add(SectionIds[index],heading);
+      section.Children.Add(heading);
+    }
+    private void SizeGuideSection() {
+      if(guideSection!=null)guideSection.MinHeight=Math.Max(0,scroll.ActualHeight-HeadingInset-ActionAreaHeight-ListEdgePadding);
+    }
+    private double SectionOffset(FrameworkElement element) {
+      return element.TranslatePoint(new Point(),list).Y;
+    }
+    private void MoveNavPill(bool animate) {
+      var icon=navIconBoxes[page];
+      if(!icon.IsArrangeValid)return;
+      double destination=icon.TranslatePoint(new Point(),navCanvas).Y;
+      double start=navPosition.Y;
+      navPosition.BeginAnimation(TranslateTransform.YProperty,null);
+      navPosition.Y=destination;
+      if(animate && Motion.Enabled && Math.Abs(start-destination)>.5){
+        var move=Motion.Number(start,destination,NavMs,Motion.FastOutSlowIn);
+        move.FillBehavior=FillBehavior.Stop;
+        navPosition.BeginAnimation(TranslateTransform.YProperty,move);
+      }
+    }
+    private void SelectSection(string target) {
+      if(page==target)return;
+      page=target;
+      if(page!="guide"){
+        lastEditablePage=page;
+        resetButton.ToolTip=page=="maintenance"?"恢复输入默认设置":"恢复外观默认设置";
+      }
+      MoveNavPill(true);
+    }
+    private void SyncSection() {
+      if(headings.Count!=SectionIds.Length || !list.IsArrangeValid)return;
+      string target=SectionIds[0];
+      for(int i=1;i<SectionIds.Length;i++){
+        string id=SectionIds[i];
+        if(SectionOffset(headings[id])>scrollSurface.VerticalOffset+1)break;
+        target=id;
+      }
+      SelectSection(target);
+    }
+    private void CancelScrollNavigation() {
+      navigationVersion++;
+      StopScrollClock();
+      scrollFocus=null;
+      locatingSection=false;
+    }
+    private void InterruptScrollNavigation() {
+      bool moving=scrolling;
+      CancelScrollNavigation();
+      if(moving)SyncSection();
+    }
+    private void ScrollToSection(string target,FrameworkElement focus=null) {
+      CancelScrollNavigation();
+      scroll.UpdateLayout();
+      SelectSection(target);
+      locatingSection=true;
+      scrollFocus=focus;
+      double offset=SectionOffset(focus??headings[target]);
+      BeginScroll(focus==null?offset:offset+HeadingInset-FocusInset);
+    }
+    private void ScrollWheel(object sender,MouseWheelEventArgs e) {
+      if(!Motion.Enabled){InterruptScrollNavigation();return;}
+      int lines=SystemParameters.WheelScrollLines;
+      double step=lines<0?scrollSurface.ViewportHeight:SettingsScrollSurface.LineHeight*lines;
+      double delta=-e.Delta*step/120;
+      if(delta==0)return;
+      double from=scrollSurface.VerticalOffset;
+      double target=scrolling && !locatingSection && (scrollTo-from)*delta>0?scrollTo:from;
+      InterruptScrollNavigation();
+      e.Handled=true;
+      BeginScroll(target+delta);
+    }
+    private void BeginScroll(double destination) {
+      scrollFrom=scrollSurface.VerticalOffset;
+      scrollTo=Math.Max(0,Math.Min(scrollSurface.ScrollableHeight,destination));
+      if(Motion.Enabled && Math.Abs(scrollTo-scrollFrom)>.1){
+        lastScrollFrame=TimeSpan.MinValue;
+        scrollTime.Restart();
+        scrolling=true;
+        CompositionTarget.Rendering+=AdvanceScroll;
+      } else FinishScroll();
+    }
+    private void AdvanceScroll(object sender,EventArgs e) {
+      var frame=(RenderingEventArgs)e;
+      if(frame.RenderingTime==lastScrollFrame)return;
+      lastScrollFrame=frame.RenderingTime;
+      double progress=scrollTime.Elapsed.TotalMilliseconds/(locatingSection?ScrollMs:WheelMs);
+      if(progress>=1 || !Motion.Enabled){FinishScroll();return;}
+      var ease=locatingSection?ScrollEase:Motion.OutCubic;
+      scrollSurface.SetVerticalOffset(scrollFrom+(scrollTo-scrollFrom)*ease.Ease(progress));
+    }
+    private void StopScrollClock() {
+      if(!scrolling)return;
+      CompositionTarget.Rendering-=AdvanceScroll;
+      scrolling=false;
+    }
+    private void FinishScroll() {
+      StopScrollClock();
+      locatingSection=false;
+      scrollSurface.SetVerticalOffset(scrollTo);
+      var focus=scrollFocus;
+      scrollFocus=null;
+      if(focus==null)return;
+      int version=navigationVersion;
+      Dispatcher.BeginInvoke(new Action(delegate{
+        if(version==navigationVersion && modalResult==null && focus.IsVisible)focus.Focus();
+      }),DispatcherPriority.Loaded);
     }
     private void PruneButtons(){Buttons.RemoveAll(button=>!button.IsDescendantOf(root));}
-    private DockPanel Section(string caption,double top) {
-      var row=new DockPanel {Margin=new Thickness(0,top,0,8),Height=26};
-      var label=Text(caption,18,"text");label.FontWeight=FontWeights.Bold;row.Children.Add(label);list.Children.Add(row);return row;
+    private void CardHeading(StackPanel content,string caption,double top=0) {
+      var label=Text(caption,16,"text");
+      label.FontWeight=FontWeights.SemiBold;
+      label.Margin=new Thickness(0,top,0,10);
+      content.Children.Add(label);
+    }
+    private StackPanel SectionCard(double top=0) {
+      var content=new StackPanel();
+      section.Children.Add(new Border {
+        CornerRadius=new CornerRadius(16),Background=BrushOf("soft"),
+        Padding=new Thickness(SectionPadding,12,SectionPadding,12),Margin=new Thickness(0,top,0,0),Child=content
+      });
+      return content;
     }
     private string EffectiveScheme(){string scheme=Convert.ToString(cfg["scheme"]);if(ThemeMode=="system")foreach(string name in palettes)if(scheme.StartsWith("mini_"+name+"_"))return "mini_"+name+"_"+(IsDark?"dark":"light");return scheme;}
     private string[] CandidateColors(string scheme) {
@@ -493,46 +956,82 @@ namespace Mason {
       return new[]{"#FFFFFF","#243047","#252525","#FFFFFF"};
     }
     private static double Luminance(string hex){Color c=Parse(hex);Func<byte,double> f=delegate(byte n){double v=n/255.0;return v<=.04045?v/12.92:Math.Pow((v+.055)/1.055,2.4);};return .2126*f(c.R)+.7152*f(c.G)+.0722*f(c.B);}
+    private string PaletteScheme(int index){return "mini_"+palettes[index]+"_"+(IsDark?"dark":"light");}
+    private Color[] PaletteSegments(int index) {
+      string[] colors=CandidateColors(PaletteScheme(index));
+      bool graphite=palettes[index]=="graphite";
+      return new[]{Parse(colors[2]),Parse(graphite?"#606060":colors[1]),Parse(graphite?"#999999":colors[0])};
+    }
+    private SettingsButton SegmentButton(string label,Action selected,bool active){
+      var button=Btn(label,selected,120,"secondary",null,active,44);
+      button.Margin=new Thickness(0,0,12,0);return button;
+    }
     private void BuildAppearance() {
-      Section("预览",0);
-      var previewCard=new Border {CornerRadius=new CornerRadius(16),Background=BrushOf("soft"),Padding=new Thickness(14,12,14,12)};
-      var previewContent=new StackPanel();previewCard.Child=previewContent;list.Children.Add(previewCard);
-      var themes=new StackPanel {Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Left,Margin=new Thickness(0,0,0,10)};previewContent.Children.Add(themes);
+      var content=SectionCard();
+      CardHeading(content,"预览");
+      var themes=new StackPanel {Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Left,Margin=new Thickness(0,0,0,10)};content.Children.Add(themes);
       systemButton=Btn("跟随系统",delegate{Theme("system");},114,"secondary","refresh",ThemeMode=="system",40);themes.Children.Add(systemButton);
       lightButton=Btn("浅色",delegate{Theme("light");},88,"secondary","sun",ThemeMode=="light",40);lightButton.Margin=new Thickness(8,0,0,0);themes.Children.Add(lightButton);
       darkButton=Btn("深色",delegate{Theme("dark");},88,"secondary","moon",ThemeMode=="dark",40);darkButton.Margin=new Thickness(8,0,0,0);themes.Children.Add(darkButton);
-      preview=new Canvas {Height=136,Background=Brushes.Transparent};preview.SizeChanged+=delegate{DrawPreview();};previewContent.Children.Add(preview);DrawPreview();
-      Section("排列",18);
-      var modeRow=new StackPanel {Orientation=Orientation.Horizontal};list.Children.Add(modeRow);
-      for(int i=0;i<2;i++){bool horizontal=i==1;var mode=Btn(horizontal?"横排":"竖排",delegate{SetOrientation(horizontal);},120,"secondary",null,Convert.ToBoolean(cfg["horizontal"])==horizontal,44);mode.Margin=new Thickness(0,0,12,0);modes.Add(mode);modeRow.Children.Add(mode);}
-      Section("配色",18);
-      var colorsRow=new WrapPanel {Orientation=Orientation.Horizontal};list.Children.Add(colorsRow);
+      preview=new Canvas {Height=136,Background=Brushes.Transparent};
+      preview.SizeChanged+=delegate(object sender,SizeChangedEventArgs e){if(e.WidthChanged)DrawPreview();};
+      content.Children.Add(preview);DrawPreview();
+      CardHeading(content,"排列",18);
+      var modeRow=new StackPanel {Orientation=Orientation.Horizontal};content.Children.Add(modeRow);
+      for(int i=0;i<2;i++){bool horizontal=i==1;var mode=SegmentButton(horizontal?"横排":"竖排",delegate{SetOrientation(horizontal);},Convert.ToBoolean(cfg["horizontal"])==horizontal);modes.Add(mode);modeRow.Children.Add(mode);}
+      CardHeading(content,"配色",18);
+      var colorsRow=new WrapPanel {Orientation=Orientation.Horizontal};content.Children.Add(colorsRow);
       for(int index=0;index<palettes.Length;index++) {
-        int i=index;string scheme="mini_"+palettes[i]+"_"+(IsDark?"dark":"light");bool chosen=EffectiveScheme()==scheme;
+        int i=index;bool chosen=EffectiveScheme()==PaletteScheme(i);
         var column=new StackPanel {Margin=new Thickness(0,0,14,0)};
         var button=Btn(null,delegate{SelectPalette(i);},72,"palette",null,chosen,72);button.Padding=new Thickness(0);AutomationProperties.SetName(button,names[i]);
-        string[] colors=CandidateColors(scheme);var canvas=new Canvas {Width=58,Height=58};
+        var segments=PaletteSegments(i).Select(color=>new SolidColorBrush(color)).ToArray();
+        var canvas=new Canvas {Width=58,Height=58};
         // Draw curved sectors directly. Geometry clipping itself can leave a jagged edge in WPF.
-        canvas.Children.Add(new System.Windows.Shapes.Path {Data=Geometry.Parse("M29,0 A29,29 0 0 0 29,58 L29,0 Z"),Fill=new SolidColorBrush(Parse(colors[2]))});
-        canvas.Children.Add(new System.Windows.Shapes.Path {Data=Geometry.Parse("M29,0 A29,29 0 0 1 58,29 L29,29 Z"),Fill=new SolidColorBrush(Parse(i==3?"#606060":colors[1]))});
-        canvas.Children.Add(new System.Windows.Shapes.Path {Data=Geometry.Parse("M58,29 A29,29 0 0 1 29,58 L29,29 Z"),Fill=new SolidColorBrush(Parse(i==3?"#999999":colors[0]))});
-        if(chosen){var badge=new Grid {Width=24,Height=24,RenderTransformOrigin=new Point(.5,.5)};badge.Children.Add(new Ellipse {Fill=new SolidColorBrush(Parse("#D0D0D0"))});badge.Children.Add(Glyph("check",14,new SolidColorBrush(Parse("#222222")),new Thickness()));Canvas.SetLeft(badge,17);Canvas.SetTop(badge,17);canvas.Children.Add(badge);
-          var scale=new ScaleTransform(1,1);badge.RenderTransform=scale;if(ready && animatePaletteCheck){scale.BeginAnimation(ScaleTransform.ScaleXProperty,Motion.Number(0,1,Motion.CheckMs,Motion.OutBack));scale.BeginAnimation(ScaleTransform.ScaleYProperty,Motion.Number(0,1,Motion.CheckMs,Motion.OutBack));}}
+        canvas.Children.Add(new System.Windows.Shapes.Path {Data=Geometry.Parse("M29,0 A29,29 0 0 0 29,58 L29,0 Z"),Fill=segments[0]});
+        canvas.Children.Add(new System.Windows.Shapes.Path {Data=Geometry.Parse("M29,0 A29,29 0 0 1 58,29 L29,29 Z"),Fill=segments[1]});
+        canvas.Children.Add(new System.Windows.Shapes.Path {Data=Geometry.Parse("M58,29 A29,29 0 0 1 29,58 L29,29 Z"),Fill=segments[2]});
+        double startScale=chosen?1:.88;
+        var scale=new ScaleTransform(startScale,startScale);
+        var badge=new Grid {Width=24,Height=24,Opacity=chosen?1:0,IsHitTestVisible=false,RenderTransformOrigin=new Point(.5,.5),RenderTransform=scale};
+        badge.Children.Add(new Ellipse {Fill=new SolidColorBrush(Parse("#D0D0D0"))});
+        badge.Children.Add(Glyph("check",14,new SolidColorBrush(Parse("#222222")),new Thickness()));
+        Canvas.SetLeft(badge,17);Canvas.SetTop(badge,17);canvas.Children.Add(badge);
+        paletteChoices.Add(new PaletteChoice {Button=button,Check=badge,Scale=scale,Segments=segments});
         button.Content=canvas;column.Children.Add(button);var label=Text(names[i],12,"muted");label.HorizontalAlignment=HorizontalAlignment.Center;label.Margin=new Thickness(0,7,0,0);column.Children.Add(label);colorsRow.Children.Add(column);
       }
       var customColumn=new StackPanel();var custom=Btn(null,async delegate{await CustomColors();},64,"text",null,false,72);custom.Padding=new Thickness(0);
       var plus=new Grid {Width=64,Height=64};plus.Children.Add(new Ellipse {Fill=BrushOf("selected")});plus.Children.Add(Glyph("add",26,BrushOf("text"),new Thickness()));custom.Content=plus;AutomationProperties.SetName(custom,"自定义配色");customColumn.Children.Add(custom);
       var customLabel=Text("自定义",12,"muted");customLabel.Margin=new Thickness(0,7,0,0);customLabel.HorizontalAlignment=HorizontalAlignment.Center;customColumn.Children.Add(customLabel);colorsRow.Children.Add(customColumn);
-      AddSlider("圆角","radius",0,20,"px",18);AddSlider("字号","fontsize",11,24,"pt",14);
+      AddSlider(content,"圆角","radius",0,20,"px",18);
+      AddSlider(content,"字号","fontsize",11,24,"pt",14);
     }
-    private void AddSlider(string name,string key,int low,int high,string unit,double top){
-      Section(name,top);
+    private void RefreshPaletteSelection() {
+      string selected=EffectiveScheme();
+      for(int i=0;i<paletteChoices.Count;i++){
+        var choice=paletteChoices[i];
+        bool chosen=PaletteScheme(i)==selected;
+        if(choice.Button.Selected==chosen)continue;
+        choice.Button.SetSelected(chosen);
+        double from=choice.Check.Opacity,to=chosen?1:0;
+        choice.Check.BeginAnimation(OpacityProperty,null);
+        choice.Check.Opacity=to;
+        if(Motion.Enabled && from!=to){
+          var fade=Motion.Number(from,to,Motion.CheckMs,Motion.FastOutSlowIn);
+          fade.FillBehavior=FillBehavior.Stop;
+          choice.Check.BeginAnimation(OpacityProperty,fade);
+        }
+        Motion.Scale(choice.Scale,chosen?1:.88,Motion.CheckMs);
+      }
+    }
+    private void AddSlider(StackPanel content,string name,string key,int low,int high,string unit,double top){
+      CardHeading(content,name,top);
       var controls=new Grid();controls.ColumnDefinitions.Add(new ColumnDefinition {Width=new GridLength(1,GridUnitType.Star)});controls.ColumnDefinitions.Add(new ColumnDefinition {Width=new GridLength(1,GridUnitType.Star)});
       var slider=new SettingsSlider(this,low,high,Convert.ToDouble(cfg[key]),name);controls.Children.Add(slider);
-      var value=Text(Convert.ToString(cfg[key])+" "+unit,14,"text");value.Margin=new Thickness(16,0,0,0);value.HorizontalAlignment=HorizontalAlignment.Left;Grid.SetColumn(value,1);controls.Children.Add(value);list.Children.Add(controls);
+      var value=Text(Convert.ToString(cfg[key])+" "+unit,14,"text");value.Margin=new Thickness(16,0,0,0);value.HorizontalAlignment=HorizontalAlignment.Left;Grid.SetColumn(value,1);controls.Children.Add(value);content.Children.Add(controls);
       slider.ValueChanged+=delegate{if(Busy)return;cfg[key]=(int)Math.Round(slider.Value);value.Text=Convert.ToString(cfg[key])+" "+unit;Changed();DrawPreview();};
     }
-    private void DrawPreview(){
+    private void DrawPreview(bool animate=false){
       if(preview==null)return;preview.Children.Clear();double width=Math.Max(300,preview.ActualWidth);
       string[] colors=CandidateColors(EffectiveScheme());double fs=Convert.ToDouble(cfg["fontsize"])*4/3,corner=Convert.ToDouble(cfg["radius"]);
       string muted=Luminance(colors[0])<.3?"#A3B0C5":"#66758C",line=Luminance(colors[0])<.3?"#555555":"#DFE5EF";
@@ -552,44 +1051,90 @@ namespace Mason {
       }
       Canvas.SetLeft(popup,0);Canvas.SetTop(popup,0);preview.Children.Add(popup);
       popup.Measure(new Size(width,Double.PositiveInfinity));preview.Height=Math.Max(78,popup.DesiredSize.Height+4);
+      if(animate && Motion.Enabled){
+        var fade=Motion.Number(.82,1,160,Motion.OutCubic);
+        fade.FillBehavior=FillBehavior.Stop;
+        popup.BeginAnimation(OpacityProperty,fade);
+        var scale=new ScaleTransform(.985,.985);
+        popup.RenderTransform=scale;
+        Motion.Scale(scale,1,160);
+      }
     }
     private double Measure(string text,double size){return new FormattedText(text,CultureInfo.GetCultureInfo("zh-CN"),FlowDirection.LeftToRight,new Typeface("Microsoft YaHei UI"),size,Brushes.Black,VisualTreeHelper.GetDpi(this).PixelsPerDip).WidthIncludingTrailingWhitespace;}
-    private Border Card(string heading){var card=new Border {CornerRadius=new CornerRadius(20),Background=BrushOf("surface"),BorderBrush=BrushOf("line"),BorderThickness=new Thickness(1),Padding=new Thickness(18),Margin=new Thickness(0,0,0,16)};var content=new StackPanel();card.Child=content;var titleBlock=Text(heading,16,"text");titleBlock.Margin=new Thickness(0,0,0,16);content.Children.Add(titleBlock);list.Children.Add(card);return card;}
     private static readonly string[][] FuzzyOptions={
-      new[]{"nl","n ↔ l","声母"},new[]{"lr","l ↔ r","声母"},new[]{"fh","f ↔ h","声母"},new[]{"gk","g ↔ k","声母"},
-      new[]{"z_zh","z ↔ zh","声母"},new[]{"c_ch","c ↔ ch","声母"},new[]{"s_sh","s ↔ sh","声母"},
-      new[]{"an_ang","an ↔ ang","韵母"},new[]{"en_eng","en ↔ eng","韵母"},new[]{"in_ing","in ↔ ing","韵母"},
-      new[]{"ian_iang","ian ↔ iang","韵母"},new[]{"uan_uang","uan ↔ uang","韵母"}
+      new[]{"nl","n ↔ l"},new[]{"lr","l ↔ r"},new[]{"fh","f ↔ h"},new[]{"gk","g ↔ k"},
+      new[]{"z_zh","z ↔ zh"},new[]{"c_ch","c ↔ ch"},new[]{"s_sh","s ↔ sh"},
+      new[]{"an_ang","an ↔ ang"},new[]{"en_eng","en ↔ eng"},new[]{"in_ing","in ↔ ing"},
+      new[]{"ian_iang","ian ↔ iang"},new[]{"uan_uang","uan ↔ uang"}
     };
     private bool Fuzzy(string key){object value;return cfg.TryGetValue(key,out value) && value is bool && (bool)value;}
+    private static readonly string[][] ShuangpinOptions={
+      new[]{"natural","自然码"},new[]{"flypy","小鹤双拼"},new[]{"mspy","微软双拼"},
+      new[]{"abc","智能 ABC"},new[]{"pyjj","拼音加加"},new[]{"st","四通双拼"}
+    };
+    private string ShuangpinScheme {get{object value;return cfg.TryGetValue("shuangpin_scheme",out value)?Convert.ToString(value):"natural";}}
+    private void BuildInputMethod(){
+      var content=SectionCard();
+      CardHeading(content,"输入方式");
+      var row=new StackPanel {Orientation=Orientation.Horizontal};content.Children.Add(row);
+      for(int index=0;index<2;index++){
+        bool shuangpin=index==1;
+        var button=SegmentButton(shuangpin?"双拼":"全拼",delegate{SetInputMethod(shuangpin);},Fuzzy("shuangpin_enabled")==shuangpin);
+        inputMethodChoices.Add(button);row.Children.Add(button);
+      }
+      shuangpinPanel=new StackPanel {Visibility=Fuzzy("shuangpin_enabled")?Visibility.Visible:Visibility.Collapsed};
+      content.Children.Add(shuangpinPanel);CardHeading(shuangpinPanel,"双拼方案",16);
+      var schemes=new WrapPanel();shuangpinPanel.Children.Add(schemes);
+      foreach(var option in ShuangpinOptions){
+        string scheme=option[0];
+        var choice=SegmentButton(option[1],delegate{
+          if(Busy || ShuangpinScheme==scheme)return;
+          cfg["shuangpin_scheme"]=scheme;
+          for(int i=0;i<ShuangpinOptions.Length;i++)shuangpinChoices[i].SetSelected(ShuangpinOptions[i][0]==scheme,Motion.SegmentMs,Motion.OutCubic);
+          Changed();
+        },ShuangpinScheme==scheme);
+        choice.Width=112;choice.Margin=new Thickness(0,0,8,8);shuangpinChoices.Add(choice);schemes.Children.Add(choice);
+      }
+    }
+    private void SetInputMethod(bool shuangpin){
+      if(Busy || Fuzzy("shuangpin_enabled")==shuangpin)return;
+      cfg["shuangpin_enabled"]=shuangpin;
+      for(int i=0;i<inputMethodChoices.Count;i++)inputMethodChoices[i].SetSelected(shuangpin==(i==1),Motion.SegmentMs,Motion.OutCubic);
+      shuangpinPanel.Visibility=shuangpin?Visibility.Visible:Visibility.Collapsed;
+      Changed();
+    }
     private void BuildFuzzy(){
-      var heading=new DockPanel {Margin=new Thickness(0,0,0,8)};
-      var title=Text("模糊音",20,"text");title.FontWeight=FontWeights.Bold;
-      bool enabled=Fuzzy("fuzzy_enabled");fuzzySwitch=new SettingsSwitch(this,enabled);
-      DockPanel.SetDock(fuzzySwitch,Dock.Right);heading.Children.Add(fuzzySwitch);heading.Children.Add(title);list.Children.Add(heading);
-      var content=new StackPanel();list.Children.Add(new Border {Background=BrushOf("surface"),BorderBrush=BrushOf("line"),BorderThickness=new Thickness(1),CornerRadius=new CornerRadius(20),Padding=new Thickness(18),Margin=new Thickness(0,0,0,16),Child=content});
-      var fuzzyChoices=new List<SettingsButton>();
-      RoutedEventHandler changed=delegate{if(Busy)return;cfg["fuzzy_enabled"]=fuzzySwitch.IsChecked==true;foreach(var choice in fuzzyChoices)choice.IsEnabled=fuzzySwitch.IsChecked==true;Changed();};
-      fuzzySwitch.Checked+=changed;fuzzySwitch.Unchecked+=changed;
-      foreach(string type in new[]{"声母","韵母"}){
-        var caption=Text(type,12,"muted");caption.Margin=new Thickness(0,type=="韵母"?8:0,0,10);content.Children.Add(caption);var choices=new WrapPanel();content.Children.Add(choices);
-        foreach(var option in FuzzyOptions.Where(x=>x[2]==type)){
-          string key="fuzzy_"+option[0];SettingsButton choice=null;
-          choice=Btn(option[1],delegate{if(Busy || !Fuzzy("fuzzy_enabled"))return;cfg[key]=!Fuzzy(key);choice.SetSelected(Fuzzy(key));Changed();},type=="声母"?110:142,"secondary",null,Fuzzy(key),40);
-          choice.Margin=new Thickness(0,0,10,10);choice.IsEnabled=enabled;fuzzyChoices.Add(choice);AutomationProperties.SetName(choice,"模糊音 "+option[1]);choices.Children.Add(choice);
-        }
+      var content=SectionCard(10);
+      CardHeading(content,"模糊音");
+      var choices=new WrapPanel();content.Children.Add(choices);
+      foreach(var option in FuzzyOptions){
+        string key="fuzzy_"+option[0];SettingsButton choice=null;
+        choice=Btn(option[1],delegate {
+          if(Busy)return;
+          // Old installations could keep checked pairs under a disabled master switch.
+          if(!Fuzzy("fuzzy_enabled"))foreach(var pair in FuzzyOptions)cfg["fuzzy_"+pair[0]]=false;
+          cfg[key]=!choice.Selected;
+          choice.SetSelected(Fuzzy(key));
+          cfg["fuzzy_enabled"]=fuzzyChoices.Any(pair=>pair.Selected);
+          Changed();
+        },112,"secondary",null,Fuzzy("fuzzy_enabled") && Fuzzy(key),40);
+        choice.Margin=new Thickness(0,0,8,8);
+        choice.IsEnabled=!Busy;
+        fuzzyChoices.Add(choice);
+        AutomationProperties.SetName(choice,"模糊音 "+option[1]);choices.Children.Add(choice);
       }
     }
     private void BuildCorrection(){
-      var heading=new DockPanel {Margin=new Thickness(0,0,0,8)};
-      var title=Text("纠正输入错误",20,"text");title.FontWeight=FontWeights.Bold;
-      correctionSwitch=new SettingsSwitch(this,Fuzzy("correction_enabled"),"纠正输入错误");
-      DockPanel.SetDock(correctionSwitch,Dock.Right);heading.Children.Add(correctionSwitch);heading.Children.Add(title);list.Children.Add(heading);
+      var content=SectionCard(10);
+      var correctionRow=new DockPanel {Margin=new Thickness(0,0,0,4)};
+      correctionSwitch=new SettingsSwitch(this,Fuzzy("correction_enabled"),"输入纠错标红");
+      DockPanel.SetDock(correctionSwitch,Dock.Right);correctionRow.Children.Add(correctionSwitch);
+      var correctionTitle=Text("输入纠错标红",16,"text");correctionTitle.FontWeight=FontWeights.SemiBold;correctionTitle.VerticalAlignment=VerticalAlignment.Center;correctionRow.Children.Add(correctionTitle);content.Children.Add(correctionRow);
       var description=Text("自动纠正可能输入错误的拼音字母并生成正确的中文待选",14,"muted");
-      var content=new StackPanel();content.Children.Add(description);
+      content.Children.Add(description);
       var example=Text("",16,"text");example.Margin=new Thickness(0,12,0,0);example.Opacity=Fuzzy("correction_enabled")?1:.55;
       example.Inlines.Add(new System.Windows.Documents.Run("ni ga"));
-      example.Inlines.Add(new System.Windows.Documents.Run("p") {Foreground=new SolidColorBrush(Parse(IsDark?"#F07E86":"#D94B54"))});
+      example.Inlines.Add(new System.Windows.Documents.Run("p") {Foreground=BrushOf("correction")});
       example.Inlines.Add(new System.Windows.Documents.Run(" su wo"));
       example.Inlines.Add(new System.Windows.Documents.Run("  →  ") {Foreground=BrushOf("muted")});
       example.Inlines.Add(new System.Windows.Documents.Run("你告诉我"));content.Children.Add(example);
@@ -599,63 +1144,197 @@ namespace Mason {
       learningSwitch=new SettingsSwitch(this,Fuzzy("learning_flexible"),"柔性词频学习");
       DockPanel.SetDock(learningSwitch,Dock.Right);learningRow.Children.Add(learningSwitch);
       var learningTitle=Text("柔性词频学习",16,"text");learningTitle.FontWeight=FontWeights.SemiBold;learningTitle.VerticalAlignment=VerticalAlignment.Center;learningRow.Children.Add(learningTitle);content.Children.Add(learningRow);
-      content.Children.Add(Text("开启后根据输入频次权重修改排序，关闭则默认2次选择会自动置顶",14,"muted"));
+      AddLearningAction(content,"开启后根据输入频次权重修改排序，关闭则默认两次选择会自动置顶","柔性词频学习","selection");
       RoutedEventHandler learningChanged=delegate{if(Busy)return;cfg["learning_flexible"]=learningSwitch.IsChecked==true;Changed();};
       learningSwitch.Checked+=learningChanged;learningSwitch.Unchecked+=learningChanged;
-      list.Children.Add(new Border {Background=BrushOf("surface"),BorderBrush=BrushOf("line"),BorderThickness=new Thickness(1),CornerRadius=new CornerRadius(20),Padding=new Thickness(18),Margin=new Thickness(0,0,0,16),Child=content});
+      content.Children.Add(new Border {Height=1,Background=BrushOf("line"),Margin=new Thickness(0,18,0,14)});
+      var autonomousRow=new DockPanel {Margin=new Thickness(0,0,0,4)};
+      autonomousSwitch=new SettingsSwitch(this,Fuzzy("learning_autonomous"),"键入自主学习");
+      DockPanel.SetDock(autonomousSwitch,Dock.Right);autonomousRow.Children.Add(autonomousSwitch);
+      var autonomousTitle=Text("键入自主学习",16,"text");autonomousTitle.FontWeight=FontWeights.SemiBold;autonomousTitle.VerticalAlignment=VerticalAlignment.Center;autonomousRow.Children.Add(autonomousTitle);content.Children.Add(autonomousRow);
+      AddLearningAction(content,"退格改词后记住原拼音和最终上屏的中文，一次修改即可学习","键入自主学习","autonomous");
+      RoutedEventHandler autonomousChanged=delegate{if(Busy)return;cfg["learning_autonomous"]=autonomousSwitch.IsChecked==true;Changed();};
+      autonomousSwitch.Checked+=autonomousChanged;autonomousSwitch.Unchecked+=autonomousChanged;
       RoutedEventHandler changed=delegate{if(Busy)return;cfg["correction_enabled"]=correctionSwitch.IsChecked==true;example.Opacity=correctionSwitch.IsChecked==true?1:.55;Changed();};
       correctionSwitch.Checked+=changed;correctionSwitch.Unchecked+=changed;
     }
-    private void BuildMaintenance(){
-      BuildFuzzy();BuildCorrection();
-      Section("词库",6);
-      var location=Card("词库");var content=(StackPanel)location.Child;content.Children.Clear();
-      updateLabel=Text(updateStatus,14,"muted");updateLabel.Margin=new Thickness(0,0,0,14);content.Children.Add(updateLabel);
-      updateButton=Btn("更新词库",async delegate{await UpdateDictionary();},142,"primary",null,false,44);updateButton.HorizontalAlignment=HorizontalAlignment.Left;updateButton.IsEnabled=!Busy;updateButton.Margin=new Thickness(0,0,0,20);content.Children.Add(BadgeButton(updateButton,"dictionary-button"));RefreshUpdateIndicators();
-      content.Children.Add(new Border {Height=1,Background=BrushOf("line"),Margin=new Thickness(0,0,0,16)});
-      content.Children.Add(Text("词库位置",14,"text"));var path=Text(rimeDir,12,"muted");path.Margin=new Thickness(0,8,0,16);content.Children.Add(path);
-      var folders=new WrapPanel();content.Children.Add(folders);var open=Btn("用户数据",delegate{OpenFolder(rimeDir);},146,"secondary",null,false,44);open.Margin=new Thickness(0,0,12,0);folders.Children.Add(open);folders.Children.Add(Btn("迁移词库",async delegate{await Migrate();},120,"secondary",null,false,44));
+    private void BuildInputContent(){
+      var content=SectionCard(10);
+      var cloudRow=new DockPanel {Margin=new Thickness(0,0,0,4)};
+      cloudSwitch=new SettingsSwitch(this,Fuzzy("cloud_enabled"),"云候选");
+      DockPanel.SetDock(cloudSwitch,Dock.Right);cloudRow.Children.Add(cloudSwitch);
+      var cloudTitle=Text("云候选",16,"text");cloudTitle.FontWeight=FontWeights.SemiBold;cloudTitle.VerticalAlignment=VerticalAlignment.Center;cloudRow.Children.Add(cloudTitle);content.Children.Add(cloudRow);
+      content.Children.Add(Text("自动补充云端词语，云候选右上角显示小云朵",14,"muted"));
+      RoutedEventHandler cloudChanged=delegate{if(Busy)return;cfg["cloud_enabled"]=cloudSwitch.IsChecked==true;Changed();};
+      cloudSwitch.Checked+=cloudChanged;cloudSwitch.Unchecked+=cloudChanged;
+      content.Children.Add(new Border {Height=1,Background=BrushOf("line"),Margin=new Thickness(0,18,0,14)});
+      var emojiRow=new DockPanel {Margin=new Thickness(0,0,0,4)};
+      emojiSwitch=new SettingsSwitch(this,Fuzzy("emoji_enabled"),"表情");
+      DockPanel.SetDock(emojiSwitch,Dock.Right);emojiRow.Children.Add(emojiSwitch);
+      var emojiTitle=Text("表情",16,"text");emojiTitle.FontWeight=FontWeights.SemiBold;emojiTitle.VerticalAlignment=VerticalAlignment.Center;emojiRow.Children.Add(emojiTitle);content.Children.Add(emojiRow);
+      content.Children.Add(Text("输入词语时显示对应的表情候选，例如「笑哭」「开心」",14,"muted"));
+      RoutedEventHandler emojiChanged=delegate{if(Busy)return;cfg["emoji_enabled"]=emojiSwitch.IsChecked==true;Changed();};
+      emojiSwitch.Checked+=emojiChanged;emojiSwitch.Unchecked+=emojiChanged;
     }
-    private void BuildGuide(){
-      var card=Card("常用快捷键");var content=(StackPanel)card.Child;
-      foreach(var item in new[]{new[]{"Win + 空格","切换到麻绳输入法"},new[]{"Shift","切换中文 / 英文"},new[]{"Ctrl + T","查询云候选"},new[]{";","选择第 2 个候选"}})GuideRow(content,item[0],item[1]);
-      card=Card("实用输入");content=(StackPanel)card.Child;
-      foreach(var item in new[]{new[]{"rj / sj / xq","日期 / 时间 / 星期"},new[]{"nl","农历"},new[]{"v","符号与 Emoji"}})GuideRow(content,item[0],item[1]);
-      Section("关于",6);card=Card("关于");content=(StackPanel)card.Child;content.Children.Clear();
-      var product=ReadProjectInfo();var productTitle=Text("麻绳输入法 · Mason "+Convert.ToString(product["version"]),16,"text");productTitle.FontWeight=FontWeights.SemiBold;productTitle.Margin=new Thickness(0,0,0,20);content.Children.Add(productTitle);
+    private void BuildMaintenance(){
+      BuildInputMethod();BuildFuzzy();BuildCorrection();BuildInputContent();
+    }
+    private void BuildDictionary(StackPanel content){
+      var source=GitHubText("来源于白霜拼音项目",DictionaryProject,"打开白霜拼音的 GitHub 项目","白霜拼音");
+      source.Margin=new Thickness(0,0,0,SectionActionGap);
+      content.Children.Add(source);
+      updateButton=Btn("更新词库",async delegate{await UpdateDictionary();},136,"primary",null,false,44);
+      updateButton.HorizontalAlignment=HorizontalAlignment.Left;
+      updateButton.IsEnabled=!Busy;
+      dictionaryUpdateAction=BadgeButton(updateButton,"dictionary-button");
+      dictionaryProgressButton=SectionAction("更新中",delegate{OpenDictionaryProgress(dictionaryJob);});
+      dictionaryProgressButton.ToolTip="查看词库更新进度";
+      var actions=new Grid {Margin=new Thickness(0,0,0,20)};
+      actions.Children.Add(dictionaryUpdateAction);
+      actions.Children.Add(dictionaryProgressButton);
+      content.Children.Add(actions);
+      RefreshDictionaryAction();
+      content.Children.Add(new Border {Height=1,Background=BrushOf("line"),Margin=new Thickness(0,0,0,16)});
+      content.Children.Add(Text("个人数据",14,"text"));
+      var path=String.IsNullOrEmpty(rimeDir)?Text("",12,"muted"):
+        LinkText(rimeDir,12,"打开个人数据文件夹",delegate{OpenFolder(rimeDir);});
+      path.Margin=new Thickness(0,8,0,SectionActionGap);
+      content.Children.Add(path);
+      var export=SectionAction("导出数据",async delegate{await Export();});
+      content.Children.Add(export);
+    }
+    private void RefreshDictionaryAction(){
+      bool background=dictionaryJob!=null && dictionaryJob.Background;
+      dictionaryUpdateAction.Visibility=background?Visibility.Collapsed:Visibility.Visible;
+      dictionaryProgressButton.Visibility=background?Visibility.Visible:Visibility.Collapsed;
+    }
+    private void BuildAbout(){
+      var content=SectionCard();
+      CardHeading(content,"词库");
+      BuildDictionary(content);
+      content.Children.Add(new Border {Height=1,Background=BrushOf("line"),Margin=new Thickness(0,18,0,16)});
+      CardHeading(content,"快捷键");
+      foreach(var item in new[]{
+        new[]{"/fh","常用符号：© ® ™"},
+        new[]{"/bq","表情符号：☻ ☺ ☹"},
+        new[]{"/jt","箭头：↑ ↓ ← →"},
+        new[]{"/sx","数学符号：± × ÷ ∞"},
+        new[]{"/szq","圈号数字：⓪ ① ② ③"},
+        new[]{"/pk","扑克牌：♠ ♥ ♣ ♦"},
+        new[]{"xiaoku / kaixin","笑哭 / 开心的表情，需开启「表情」"},
+        new[]{"dianzan","点赞表情，需开启「表情」"},
+        new[]{"Win + .","打开 Windows 表情面板"},
+        new[]{"数字 / 空格","选择候选；+ / - 翻页；回车输入原文"},
+        new[]{"uriyue / UUriyue","拆字查字：「日月」查「明」（双拼用大写 UU）"},
+        new[]{"rq / sj / xq","日期 / 时间 / 星期（双拼用大写 RQ / SJ / XQ）"},
+        new[]{"nl / NL","农历（全拼 / 双拼）"}})GuideRow(content,item[0],item[1]);
+      content.Children.Add(new Border {Height=1,Background=BrushOf("line"),Margin=new Thickness(0,0,0,16)});
+      var product=ReadProjectInfo();
+      CardHeading(content,"Mason "+Convert.ToString(product["version"]));
       GuideRow(content,"开源协议",Convert.ToString(product["license"]));
-      string github=Convert.ToString(product["github_url"]);GuideLinkRow(content,"GitHub 地址",github);
+      string github=Convert.ToString(product["github_url"]);GuideRow(content,"GitHub 地址",GitHubText(github,github,"打开 Mason 的 GitHub 项目"));
       content.Children.Add(Text("鸣谢",14,"text"));var projects=product["thanks"] as object[];string names=projects==null?"Rime / 小狼毫、librime、librime-lua、白霜拼音、雾凇拼音、librime-cloud、OpenCC、FlClash":String.Join("、",projects.Select(Convert.ToString));
-      var thanks=Text(names,13,"muted");thanks.Margin=new Thickness(0,6,0,12);content.Children.Add(thanks);
+      var thanks=Text(names,13,"muted");thanks.Margin=new Thickness(0,3,0,6);content.Children.Add(thanks);
       var licenses=Text("第三方组件保留各自的开源协议和版权说明。",12,"muted");licenses.Margin=new Thickness(0,0,0,18);content.Children.Add(licenses);
-      checkUpdatesButton=Btn("检查更新",async delegate{await CheckUpdates();},136,"primary",null,false,44);checkUpdatesButton.HorizontalAlignment=HorizontalAlignment.Right;checkUpdatesButton.IsEnabled=!Busy;content.Children.Add(BadgeButton(checkUpdatesButton,"check-updates"));RefreshUpdateIndicators();
+      checkUpdatesButton=Btn("检查更新",async delegate{await CheckUpdates();},136,"primary",null,false,44);checkUpdatesButton.HorizontalAlignment=HorizontalAlignment.Left;checkUpdatesButton.IsEnabled=!Busy;content.Children.Add(BadgeButton(checkUpdatesButton,"check-updates"));
     }
     private Dictionary<string,object> ReadProjectInfo(){
       string file=IOPath.Combine(AppDomain.CurrentDomain.BaseDirectory,"project-info.json");
       return json.Deserialize<Dictionary<string,object>>(File.ReadAllText(file,Encoding.UTF8));
     }
     private async Task CheckUpdates(){
-      if(Busy || modalResult!=null)return;Busy=true;if(checkUpdatesButton!=null)checkUpdatesButton.IsEnabled=false;Dictionary<string,object> data=null;string failure=null;
-      try{var result=await backend.Run("check_update",null,null);if(!Convert.ToBoolean(result["ok"]))throw new InvalidOperationException(Convert.ToString(result["message"]));data=(Dictionary<string,object>)result["data"];RefreshUpdateIndicators();}
-      catch(Exception error){failure=error.Message;}
-      finally{Busy=false;if(checkUpdatesButton!=null)checkUpdatesButton.IsEnabled=true;}
-      if(failure!=null){await Info("检查更新未完成",failure);return;}
-      if(!Convert.ToBoolean(data["has_update"])){await Info("检查更新",Convert.ToString(data["message"]));return;}
-      var body=new StackPanel();body.Children.Add(Text(Convert.ToString(data["message"]),14,"text"));var hint=Text("下载完成后自动打开升级窗口，沿用当前安装位置。",13,"muted");hint.Margin=new Thickness(0,12,0,0);body.Children.Add(hint);
+      if(Busy || modalResult!=null)return;
+      var data=await RunUpdateCheck("check_update","检查更新未完成");
+      if(data==null)return;
+      string message=Convert.ToString(data["message"]);
+      ShowNotice(message);
+      if(!Convert.ToBoolean(data["has_update"]))return;
+      var body=new StackPanel();body.Children.Add(Text(message,14,"text"));var hint=Text("下载完成后自动打开升级窗口，沿用当前安装位置。",13,"muted");hint.Margin=new Thickness(0,12,0,0);body.Children.Add(hint);
       if(await ShowModal("发现新版本",body,true,null,"立即更新","primary",112))await UpdateApplication(Convert.ToString(data["latest_version"]));
     }
+    private async Task<Dictionary<string,object>> RunUpdateCheck(string action,string errorTitle){
+      Busy=checkingUpdates=true;
+      EnableDictionaryControls(false);
+      ShowNotice("正在检查更新",false);
+      string failure;
+      try {
+        var result=await backend.Run(action,null,null);
+        if(!Convert.ToBoolean(result["ok"]))throw new InvalidOperationException(Convert.ToString(result["message"]));
+        RefreshUpdateIndicators();
+        return (Dictionary<string,object>)result["data"];
+      } catch(Exception error) {
+        failure=error.Message;
+      } finally {
+        Busy=checkingUpdates=false;
+        EnableDictionaryControls(true);
+      }
+      HideNotice();
+      await Info(errorTitle,failure);
+      return null;
+    }
     private static string FormatBytes(double bytes){if(bytes<1024)return bytes.ToString("0")+" B";if(bytes<1048576)return (bytes/1024).ToString("0.0")+" KB";return (bytes/1048576).ToString("0.0")+" MB";}
+    private sealed class UpdateProgressView {
+      public readonly StackPanel Body=new StackPanel();
+      private readonly TextBlock phase, amount, speed;
+      private readonly Border track, fill;
+      private double fraction;
+
+      public UpdateProgressView(SettingsWindow window,string message) {
+        phase=window.Text(message,14,"text");
+        track=new Border {
+          Height=8, CornerRadius=new CornerRadius(4), Background=window.BrushOf("track"),
+          Margin=new Thickness(0,18,0,10), ClipToBounds=true
+        };
+        fill=new Border {
+          Height=8, CornerRadius=new CornerRadius(4), Background=window.BrushOf("primary"),
+          HorizontalAlignment=HorizontalAlignment.Left, Width=0
+        };
+        track.Child=fill;
+        track.SizeChanged+=delegate {PositionFill();};
+        amount=window.Text("0%",13,"muted");
+        speed=window.Text("正在连接…",12,"muted");
+        speed.Margin=new Thickness(0,8,0,0);
+        Body.Children.Add(phase);
+        Body.Children.Add(track);
+        Body.Children.Add(amount);
+        Body.Children.Add(speed);
+      }
+
+      private void PositionFill() {fill.Width=track.ActualWidth*fraction;}
+
+      public void Report(Dictionary<string,object> item,string afterDownload="") {
+        phase.Text=Convert.ToString(item["message"]);
+        bool download=Convert.ToString(item["phase"])=="download";
+        object percentage;
+        bool determinate=item.TryGetValue("percent",out percentage) && percentage!=null;
+        double percent=determinate?Math.Max(0,Math.Min(100,Convert.ToDouble(percentage))):0;
+        if(determinate)fraction=percent/100;
+        else if(download)fraction=0;
+        PositionFill();
+        double received=Number(item,"received"),total=Number(item,"total"),rate=Number(item,"bytes_per_second");
+        string bytes=download && (received>0 || total>0)?FormatBytes(received)+(total>0?" / "+FormatBytes(total):""):"";
+        amount.Text=(determinate?percent.ToString("0")+"%":"")
+          +(bytes.Length==0?"":(determinate?"  ·  ":"")+bytes);
+        amount.Visibility=amount.Text.Length>0?Visibility.Visible:Visibility.Collapsed;
+        speed.Text=download && rate>0?FormatBytes(rate)+"/s":download?"":afterDownload;
+        speed.Visibility=speed.Text.Length>0?Visibility.Visible:Visibility.Collapsed;
+      }
+
+      private static double Number(Dictionary<string,object> item,string key) {
+        object value;
+        return item.TryGetValue(key,out value)?Convert.ToDouble(value):0;
+      }
+    }
+
     private async Task UpdateApplication(string version){
       if(Busy)return;bool retry=true;
-      while(retry){retry=false;Busy=true;updateCancellation=new CancellationTokenSource();var body=new StackPanel();var phase=Text("正在下载 Mason "+version,14,"text");body.Children.Add(phase);
-        var track=new Border {Height=8,CornerRadius=new CornerRadius(4),Background=BrushOf("track"),Margin=new Thickness(0,18,0,10),ClipToBounds=true};var fill=new Border {Height=8,CornerRadius=new CornerRadius(4),Background=BrushOf("primary"),HorizontalAlignment=HorizontalAlignment.Left,Width=0};track.Child=fill;body.Children.Add(track);
-        var amount=Text("0%",13,"muted");body.Children.Add(amount);var speed=Text("正在连接…",12,"muted");speed.Margin=new Thickness(0,8,0,0);body.Children.Add(speed);
-        var modal=ShowModal("正在更新",body,true,null,null,"primary",0);
+      while(retry){retry=false;Busy=true;updateCancellation=new CancellationTokenSource();
+        var progress=new UpdateProgressView(this,"正在下载 Mason "+version);
+        var modal=ShowModal("正在更新",progress.Body,true,null,null,"primary",0);
         Dictionary<string,object> prepared=null;string failure=null;
         try{var result=await backend.RunEvents("download_update",new Dictionary<string,object>{{"version",version}},delegate(Dictionary<string,object> item){Dispatcher.BeginInvoke(new Action(delegate{
-            if(updateCancellation==null || updateCancellation.IsCancellationRequested || modalResult==null)return;phase.Text=Convert.ToString(item["message"]);double received=item.ContainsKey("received")?Convert.ToDouble(item["received"]):0,total=item.ContainsKey("total")?Convert.ToDouble(item["total"]):0;
-            double percent=item.ContainsKey("percent") && item["percent"]!=null?Convert.ToDouble(item["percent"]):0;fill.Width=Math.Max(0,track.ActualWidth*Math.Min(1,percent/100));amount.Text=percent.ToString("0")+"%  ·  "+FormatBytes(received)+(total>0?" / "+FormatBytes(total):"");
-            double rate=item.ContainsKey("bytes_per_second")?Convert.ToDouble(item["bytes_per_second"]):0;speed.Text=Convert.ToString(item["phase"])=="download"?FormatBytes(rate)+"/s":"正在准备覆盖升级…";
+            if(updateCancellation==null || updateCancellation.IsCancellationRequested || modalResult==null)return;
+            progress.Report(item,"正在准备覆盖升级…");
           }));},updateCancellation.Token);if(!Convert.ToBoolean(result["ok"]))throw new InvalidOperationException(Convert.ToString(result["message"]));prepared=(Dictionary<string,object>)result["data"];
         }catch(OperationCanceledException){}catch(Exception error){failure=error.Message;}
         bool canceled=updateCancellation.IsCancellationRequested;updateCancellation.Dispose();updateCancellation=null;Busy=false;
@@ -666,30 +1345,107 @@ namespace Mason {
         catch(Exception error){Busy=false;launchFailure=error.Message;}if(launchFailure!=null)await Info("无法开始升级",launchFailure);return;
       }
     }
-    private void GuideRow(StackPanel content,string code,string meaning){var row=new DockPanel {Margin=new Thickness(0,0,0,20)};var key=Text(code,14,"text");key.Width=154;row.Children.Add(key);row.Children.Add(Text(meaning,14,"muted"));content.Children.Add(row);}
-    private void GuideLinkRow(StackPanel content,string heading,string address){
-      Uri uri;
-      if(!Uri.TryCreate(address,UriKind.Absolute,out uri) || uri.Scheme!=Uri.UriSchemeHttps || !String.Equals(uri.Host,"github.com",StringComparison.OrdinalIgnoreCase)){GuideRow(content,heading,"待填写");return;}
-      var row=new DockPanel {Margin=new Thickness(0,0,0,20)};var label=Text(heading,14,"text");label.Width=154;row.Children.Add(label);
-      var value=Text("",14,"muted");var link=new System.Windows.Documents.Hyperlink(new System.Windows.Documents.Run(address)) {NavigateUri=uri,Foreground=BrushOf("muted"),Cursor=Cursors.Hand,ToolTip="打开 Mason 的 GitHub 项目"};
-      link.RequestNavigate+=delegate(object sender,System.Windows.Navigation.RequestNavigateEventArgs e){e.Handled=true;try{Process.Start(new ProcessStartInfo(e.Uri.AbsoluteUri){UseShellExecute=true});}catch(Exception error){ShowInfo(error.Message);}};
-      AutomationProperties.SetName(link,"打开 Mason 的 GitHub 项目");value.Inlines.Add(link);row.Children.Add(value);content.Children.Add(row);
+    private void GuideRow(StackPanel content,string code,string meaning){GuideRow(content,code,Text(meaning,14,"muted"));}
+    private void GuideRow(StackPanel content,string heading,TextBlock value){
+      var row=new DockPanel {Margin=new Thickness(0,0,0,GuideRowGap)};
+      var label=Text(heading,14,"text");label.Width=154;
+      row.Children.Add(label);row.Children.Add(value);content.Children.Add(row);
     }
-    private void Navigate(string target){page=target;BuildPage();scroll.ScrollToTop();}
+    private TextBlock GitHubText(string label,string address,string description,string underlinedText=null){
+      Uri uri;
+      if(!Uri.TryCreate(address,UriKind.Absolute,out uri) || uri.Scheme!=Uri.UriSchemeHttps || !String.Equals(uri.Host,"github.com",StringComparison.OrdinalIgnoreCase))return Text("待填写",14,"muted");
+      Action open=delegate{OpenLocation(uri.AbsoluteUri);};
+      if(String.IsNullOrEmpty(underlinedText))return LinkText(label,14,description,open,uri);
+      int match=label.IndexOf(underlinedText,StringComparison.Ordinal);
+      if(match<0)return LinkText(label,14,description,open,uri);
+      var value=Text("",14,"muted");
+      if(match>0)value.Inlines.Add(new System.Windows.Documents.Run(label.Substring(0,match)));
+      value.Inlines.Add(CreateHyperlink(underlinedText,description,uri,open));
+      int after=match+underlinedText.Length;
+      if(after<label.Length)value.Inlines.Add(new System.Windows.Documents.Run(label.Substring(after)));
+      return value;
+    }
+    private TextBlock LinkText(string label,double size,string description,Action open,Uri uri=null){
+      var value=Text("",size,"muted");
+      value.Inlines.Add(CreateHyperlink(label,description,uri,open));
+      return value;
+    }
+    private System.Windows.Documents.Hyperlink CreateHyperlink(string label,string description,Uri uri,Action open){
+      var link=new System.Windows.Documents.Hyperlink(new System.Windows.Documents.Run(label)) {
+        NavigateUri=uri,Foreground=BrushOf("muted"),TextDecorations=TextDecorations.Underline,Cursor=Cursors.Hand,Focusable=true,ToolTip=description
+      };
+      if(uri==null)link.Click+=delegate{open();};
+      else link.RequestNavigate+=delegate(object sender,System.Windows.Navigation.RequestNavigateEventArgs e){e.Handled=true;open();};
+      AutomationProperties.SetName(link,description);
+      return link;
+    }
+    private void Navigate(string target){ScrollToSection(target);}
     public async void ReceiveLaunch(string command){
       for(int attempt=0;!ready && attempt<40;attempt++)await Task.Delay(100);
       if(!ready)return;if(WindowState==WindowState.Minimized)WindowState=WindowState.Normal;Show();Activate();
-      if(command=="update" && !Busy){Navigate("maintenance");await UpdateDictionary();}
-      if(command=="check_updates" && !Busy){Navigate("guide");await CheckUpdates();}
-      if(command=="guide_updates")LocateUpdateButton("guide");
-      if(command=="dictionary_updates")LocateUpdateButton("maintenance");
+      if(command=="update" && (!Busy || dictionaryJob!=null)){LocateUpdateButton(true);await UpdateDictionary();}
+      if(command=="check_updates" && !Busy){LocateUpdateButton(false);await CheckUpdates();}
+      if(command=="guide_updates")LocateUpdateButton(false);
+      if(command=="dictionary_updates")LocateUpdateButton(true);
     }
-    private void SetOrientation(bool value){if(Busy)return;cfg["horizontal"]=value;for(int i=0;i<modes.Count;i++)modes[i].SetSelected(value==(i==1),Motion.SegmentMs,Motion.OutCubic);Changed();DrawPreview();}
-    private void SelectPalette(int i){if(Busy)return;string target="mini_"+palettes[i]+"_"+(IsDark?"dark":"light");if(EffectiveScheme()==target)return;cfg["scheme"]=target;animatePaletteCheck=true;double offset=scroll.VerticalOffset;Changed();BuildPage();Dispatcher.BeginInvoke(new Action(delegate{scroll.ScrollToVerticalOffset(offset);}));}
-    private void Theme(string value){if(Busy || ThemeMode==value)return;cfg["ui_theme"]=value;systemDark=ReadSystemDark();foreach(string name in palettes)if(Convert.ToString(cfg["scheme"]).StartsWith("mini_"+name+"_")){cfg["scheme"]="mini_"+name+"_"+(IsDark?"dark":"light");break;}ApplyTheme(true);double offset=scroll.VerticalOffset;Changed();BuildPage();Dispatcher.BeginInvoke(new Action(delegate{scroll.ScrollToVerticalOffset(offset);}));}
-    private void ApplyTheme(bool animate){foreach(var pair in brushes)if(animate)Motion.Color(pair.Value,ColorOf(pair.Key),Motion.ThemeMs,null);else pair.Value.Color=ColorOf(pair.Key);UpdateScrollColors();if(systemButton!=null)systemButton.Selected=ThemeMode=="system";if(lightButton!=null)lightButton.Selected=ThemeMode=="light";if(darkButton!=null)darkButton.Selected=ThemeMode=="dark";foreach(var button in Buttons)button.ApplyColors(animate,Motion.ThemeMs,null);SetNativeTheme();}
+    private void SetOrientation(bool value){
+      if(Busy || Convert.ToBoolean(cfg["horizontal"])==value)return;
+      cfg["horizontal"]=value;
+      for(int i=0;i<modes.Count;i++)modes[i].SetSelected(value==(i==1),Motion.SegmentMs,Motion.OutCubic);
+      Changed();DrawPreview(true);
+    }
+    private void SelectPalette(int i){
+      string target=PaletteScheme(i);
+      if(Busy || EffectiveScheme()==target)return;
+      cfg["scheme"]=target;
+      RefreshPaletteSelection();
+      Changed();DrawPreview(true);
+    }
+    private void Theme(string value){
+      if(Busy || ThemeMode==value)return;
+      cfg["ui_theme"]=value;
+      systemDark=ReadSystemDark();
+      for(int i=0;i<palettes.Length;i++){
+        if(!Convert.ToString(cfg["scheme"]).StartsWith("mini_"+palettes[i]+"_"))continue;
+        cfg["scheme"]=PaletteScheme(i);
+        break;
+      }
+      ApplyTheme(true);Changed();
+    }
+    private void ApplyTheme(bool animate){
+      foreach(var pair in brushes){
+        if(animate)Motion.Color(pair.Value,ColorOf(pair.Key),Motion.ThemeMs,Motion.FastOutSlowIn);
+        else pair.Value.Color=ColorOf(pair.Key);
+      }
+      UpdateFadeColors(animate);
+      UpdateScrollColors();
+      if(systemButton!=null)systemButton.Selected=ThemeMode=="system";
+      if(lightButton!=null)lightButton.Selected=ThemeMode=="light";
+      if(darkButton!=null)darkButton.Selected=ThemeMode=="dark";
+      foreach(var button in Buttons)button.ApplyColors(animate,Motion.ThemeMs,Motion.FastOutSlowIn);
+      if(animate){
+        for(int i=0;i<paletteChoices.Count;i++){
+          var colors=PaletteSegments(i);
+          for(int j=0;j<colors.Length;j++)Motion.Color(paletteChoices[i].Segments[j],colors[j],Motion.ThemeMs,Motion.FastOutSlowIn);
+        }
+        RefreshPaletteSelection();DrawPreview();
+      }
+      SetNativeTheme();
+    }
     private void Changed(){SetStatus("");}
-    private void Reset(){if(Busy)return;if(page=="maintenance"){cfg["fuzzy_enabled"]=false;cfg["correction_enabled"]=true;cfg["learning_flexible"]=false;foreach(var option in FuzzyOptions)cfg["fuzzy_"+option[0]]=false;}else{cfg["scheme"]="mini_graphite_"+(IsDark?"dark":"light");cfg["radius"]=10;cfg["fontsize"]=14;cfg["horizontal"]=false;}Changed();BuildPage();scroll.ScrollToTop();}
+    private void Reset(){
+      if(Busy)return;
+      if(lastEditablePage=="maintenance"){
+        cfg["shuangpin_enabled"]=false;cfg["shuangpin_scheme"]="natural";
+        cfg["fuzzy_enabled"]=false;cfg["correction_enabled"]=true;cfg["learning_flexible"]=false;
+        cfg["learning_autonomous"]=false;cfg["cloud_enabled"]=false;cfg["emoji_enabled"]=true;
+        foreach(var option in FuzzyOptions)cfg["fuzzy_"+option[0]]=false;
+      }else{
+        cfg["scheme"]="mini_graphite_"+(IsDark?"dark":"light");
+        cfg["radius"]=10;cfg["fontsize"]=14;cfg["horizontal"]=false;
+      }
+      Changed();BuildContent();
+    }
     private void SetStatus(string message){statusText=message;status.Text=message;}
     private async Task Initialize(){
       string failure=null;
@@ -698,35 +1454,173 @@ namespace Mason {
       if(failure!=null){if(qaFolder!=null){WriteQaError(failure);Close();return;}await Info("提示",failure);}
       if(qaFolder!=null){await QualityCapture();return;}
       RefreshUpdateIndicators();updatePoll=new System.Windows.Threading.DispatcherTimer {Interval=TimeSpan.FromSeconds(3)};updatePoll.Tick+=delegate{RefreshUpdateIndicators();};updatePoll.Start();
-      if(arguments.Contains("--update-dictionary")){Navigate("maintenance");await UpdateDictionary();}
-      if(arguments.Contains("--check-updates")){Navigate("guide");await CheckUpdates();}
-      if(arguments.Contains("--update-notification")){bool dictionary=arguments.Any(value=>String.Equals(value,"mason-ime://dictionary/",StringComparison.OrdinalIgnoreCase) || String.Equals(value,"mason-ime://dictionary",StringComparison.OrdinalIgnoreCase));LocateUpdateButton(dictionary?"maintenance":"guide");}
+      if(arguments.Contains("--update-dictionary")){LocateUpdateButton(true);await UpdateDictionary();}
+      if(arguments.Contains("--check-updates")){LocateUpdateButton(false);await CheckUpdates();}
+      if(arguments.Contains("--update-notification")){bool dictionary=arguments.Any(value=>String.Equals(value,"mason-ime://dictionary/",StringComparison.OrdinalIgnoreCase) || String.Equals(value,"mason-ime://dictionary",StringComparison.OrdinalIgnoreCase));LocateUpdateButton(dictionary);}
     }
-    private void LoadData(Dictionary<string,object> data,bool loadCfg){appDir=data.ContainsKey("app_dir")?Convert.ToString(data["app_dir"]):"";programDir=data.ContainsKey("program_dir")?Convert.ToString(data["program_dir"]):Convert.ToString(data["weasel_dir"]);logDir=data.ContainsKey("log_dir")?Convert.ToString(data["log_dir"]):"";backupDir=data.ContainsKey("backup_dir")?Convert.ToString(data["backup_dir"]):"";rimeDir=Convert.ToString(data["rime_dir"]);weaselDir=Convert.ToString(data["weasel_dir"]);updateStatus=Convert.ToString(data["update_status"]);if(loadCfg)cfg=(Dictionary<string,object>)data["cfg"];ApplyTheme(false);BuildPage();}
+    private void LoadData(Dictionary<string,object> data,bool loadCfg){appDir=data.ContainsKey("app_dir")?Convert.ToString(data["app_dir"]):"";programDir=data.ContainsKey("program_dir")?Convert.ToString(data["program_dir"]):Convert.ToString(data["weasel_dir"]);logDir=data.ContainsKey("log_dir")?Convert.ToString(data["log_dir"]):"";backupDir=data.ContainsKey("backup_dir")?Convert.ToString(data["backup_dir"]):"";rimeDir=Convert.ToString(data["rime_dir"]);weaselDir=Convert.ToString(data["weasel_dir"]);if(loadCfg)cfg=(Dictionary<string,object>)data["cfg"];ApplyTheme(false);BuildContent();}
     private bool Installed(){return !String.IsNullOrEmpty(weaselDir) && Directory.Exists(rimeDir);}
     private async Task<bool> RequireInstalled(){if(Busy)return false;if(Installed())return true;await Info("提示","请先运行 Mason.Install.exe 安装麻绳输入法。\n当前可预览和调整外观。");return false;}
-    private async Task Save(){if(!await RequireInstalled())return;var snapshot=new Dictionary<string,object>(cfg);bool ok=await RunJob("save",new Dictionary<string,object>{{"cfg",snapshot}},"正在保存并应用…",false);if(ok)SetStatus("");}
-    private async Task UpdateDictionary(){if(!await RequireInstalled())return;await RunJob("update",null,"正在检查最新词库…",true);}
-    private async Task<bool> RunJob(string action,object payload,string pending,bool notify){
-      if(Busy)return false;if(!Installed()){await Info("提示","请先安装麻绳输入法。");return false;}
-      Busy=true;SetStatus(pending);saveButton.IsEnabled=false;resetButton.IsEnabled=false;if(updateButton!=null)updateButton.IsEnabled=false;if(fuzzySwitch!=null)fuzzySwitch.IsEnabled=false;if(correctionSwitch!=null)correctionSwitch.IsEnabled=false;if(learningSwitch!=null)learningSwitch.IsEnabled=false;
-      bool ok=false;string message=null;
-      try{var result=await backend.Run(action,payload,delegate(string progressMessage){Dispatcher.BeginInvoke(new Action(delegate{SetStatus(progressMessage);if(updateLabel!=null)updateLabel.Text=progressMessage;}));});
-        ok=Convert.ToBoolean(result["ok"]);message=Convert.ToString(result["message"]);Busy=false;
-        if(ok && result.ContainsKey("data"))LoadData((Dictionary<string,object>)result["data"],false);
-        SetStatus(message.Replace("\n"," · "));
-      }catch(Exception error){Busy=false;SetStatus("操作未完成");message=error.Message;}
-      finally{Busy=false;saveButton.IsEnabled=true;resetButton.IsEnabled=true;if(updateButton!=null)updateButton.IsEnabled=true;if(fuzzySwitch!=null)fuzzySwitch.IsEnabled=true;if(correctionSwitch!=null)correctionSwitch.IsEnabled=true;if(learningSwitch!=null)learningSwitch.IsEnabled=true;}
-      if(action=="update" && !ok && updateLabel!=null)updateLabel.Text=message;
-      if(!ok || notify)await Info(action=="update"?"词库更新":"提示",message);
-      return ok;
+    private async Task Save(){
+      if(!await RequireInstalled())return;
+      HideNotice();
+      var snapshot=new Dictionary<string,object>(cfg);
+      await RunJob("save",new Dictionary<string,object>{{"cfg",snapshot}},null,false);
     }
-    private void OpenFolder(string path){if(Busy)return;if(Directory.Exists(path)){try{Process.Start(new ProcessStartInfo(path){UseShellExecute=true});}catch(Exception error){ShowInfo(error.Message);}}else ShowInfo("目录尚不存在，请先安装输入法。");}
+    private sealed class DictionaryUpdateJob {
+      public EventWaitHandle CancelSignal;
+      public UpdateProgressView View;
+      public Task<bool> Dialog;
+      public SettingsButton CancelButton;
+      public Dictionary<string,object> Progress;
+      public bool Background, CancelRequested;
+    }
+
+    private void EnableDictionaryControls(bool enabled) {
+      foreach(var control in new Control[]{saveButton,resetButton,updateButton,checkUpdatesButton,
+          correctionSwitch,learningSwitch,autonomousSwitch,cloudSwitch,emojiSwitch}) {
+        if(control!=null)control.IsEnabled=enabled;
+      }
+      foreach(var choice in fuzzyChoices)choice.IsEnabled=enabled;
+      foreach(var choice in inputMethodChoices)choice.IsEnabled=enabled;
+      foreach(var choice in shuangpinChoices)choice.IsEnabled=enabled;
+    }
+
+    private async Task UpdateDictionary() {
+      if(dictionaryJob!=null){OpenDictionaryProgress(dictionaryJob);return;}
+      if(modalResult!=null || !await RequireInstalled())return;
+      var data=await RunUpdateCheck("check_dictionary","检查词库未完成");
+      if(data==null)return;
+      if(!Convert.ToBoolean(data["has_update"])){ShowNotice("词库已是最新");return;}
+
+      var release=(Dictionary<string,object>)data["release"];
+      string version=Convert.ToString(release["tag"]), current=Convert.ToString(data["current_version"]);
+      ShowNotice("发现新版词库 "+version);
+      var body=new StackPanel();
+      body.Children.Add(Text("白霜拼音词库 "+version+(String.IsNullOrEmpty(current)?"":" · 当前 "+current),14,"text"));
+      var notes=((System.Collections.IEnumerable)data["notes"]).Cast<string>().ToArray();
+      if(notes.Length>0) {
+        var contents=new StackPanel();
+        foreach(string note in notes) {
+          var line=Text("• "+note,13,"muted");
+          line.Margin=new Thickness(0,0,8,8);
+          contents.Children.Add(line);
+        }
+        body.Children.Add(new ScrollViewer {
+          Content=contents,Margin=new Thickness(0,12,0,0),MaxHeight=180,
+          VerticalScrollBarVisibility=ScrollBarVisibility.Auto,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled
+        });
+      } else {
+        var unavailable=Text("上游发布说明未列出具体词条。",13,"muted");
+        unavailable.Margin=new Thickness(0,12,0,0);
+        body.Children.Add(unavailable);
+      }
+      if(await ShowModal("是否更新词库？",body,true,null,"现在更新","primary",112))await InstallDictionaryUpdate(release);
+    }
+
+    private void OpenDictionaryProgress(DictionaryUpdateJob job) {
+      if(job==null || modalResult!=null)return;
+      job.Background=false;
+      RefreshDictionaryAction();
+      job.View=new UpdateProgressView(this,"正在准备词库更新…");
+      if(job.Progress!=null)job.View.Report(job.Progress);
+      job.Dialog=ShowModal("正在更新词库",job.View.Body,false,null,confirmText:null,configureActions:actions=>{
+        job.CancelButton=Btn("取消",delegate {CancelDictionaryUpdate(job);},64,"text",null,false,40);
+        job.CancelButton.IsEnabled=!job.CancelRequested;
+        actions.Children.Add(job.CancelButton);
+        var background=Btn("后台更新",async delegate {
+          job.Background=true;
+          RefreshDictionaryAction();
+          await Dismiss(true);
+          if(page=="maintenance")scroll.ScrollToBottom();
+        },108,"secondary",null,false,40);
+        background.Margin=new Thickness(8,0,0,0);
+        actions.Children.Add(background);
+      });
+    }
+
+    private void CancelDictionaryUpdate(DictionaryUpdateJob job) {
+      if(job.CancelRequested || dictionaryJob!=job)return;
+      job.CancelRequested=true;
+      job.CancelSignal.Set();
+      if(job.CancelButton!=null)job.CancelButton.IsEnabled=false;
+      job.Progress=new Dictionary<string,object>{{"phase","cancel"},{"message","正在取消更新…"}};
+      job.View.Report(job.Progress);
+    }
+
+    private async Task InstallDictionaryUpdate(Dictionary<string,object> release) {
+      if(Busy || dictionaryJob!=null)return;
+      string token=Guid.NewGuid().ToString("N");
+      using(var signal=new EventWaitHandle(false,EventResetMode.ManualReset,@"Local\Mason.Dictionary.Cancel."+token)) {
+        var job=new DictionaryUpdateJob {CancelSignal=signal};
+        dictionaryJob=job;
+        Busy=true;
+        EnableDictionaryControls(false);
+        HideNotice();
+        OpenDictionaryProgress(job);
+        string message;
+        bool ok=false,canceled=false;
+        try {
+          var payload=new Dictionary<string,object> {
+            {"tag",release["tag"]},{"asset_id",release["asset_id"]},{"digest",release["digest"]},{"cancel_token",token}
+          };
+          var result=await backend.RunEvents("update",payload,item=>Dispatcher.BeginInvoke(new Action(delegate {
+            if(dictionaryJob!=job || (job.CancelRequested && Convert.ToString(item["phase"])!="rollback"))return;
+            job.Progress=item;
+            if(!job.Background)job.View.Report(item);
+          })),CancellationToken.None);
+          ok=Convert.ToBoolean(result["ok"]);
+          canceled=result.ContainsKey("canceled") && Convert.ToBoolean(result["canceled"]);
+          message=Convert.ToString(result["message"]);
+        } catch(Exception error) {
+          message=error.Message;
+        }
+
+        bool foreground=!job.Background && modalResult!=null && job.Dialog==modalResult.Task;
+        if(job.CancelButton!=null)job.CancelButton.IsEnabled=false;
+        if(modalResult!=null && job.Dialog==modalResult.Task) {
+          await Dismiss(true);
+          await job.Dialog;
+        }
+        dictionaryJob=null;
+        Busy=false;
+        EnableDictionaryControls(true);
+        RefreshDictionaryAction();
+        RefreshUpdateIndicators();
+        if(canceled)ShowNotice("已取消词库更新");
+        else if(ok)ShowNotice(message);
+        else if(foreground)await Info("词库更新未完成",message);
+        else ShowNotice("词库更新未完成 · "+message.Split('\n')[0]);
+      }
+    }
+    private async Task RunJob(string action,object payload,string pending,bool showDetails){
+      if(Busy)return;
+      if(!Installed()){await Info("提示","请先安装麻绳输入法。");return;}
+      Busy=true;SetStatus(pending??"");EnableDictionaryControls(false);
+      Action<string> progress=null;
+      if(pending!=null)progress=update=>Dispatcher.BeginInvoke(new Action(delegate{if(Busy)SetStatus(update);}));
+      string message=null,failure=null;
+      try{
+        var result=await backend.Run(action,payload,progress);
+        message=Convert.ToString(result["message"]);
+        if(!Convert.ToBoolean(result["ok"]))throw new InvalidOperationException(message);
+        Busy=false;
+        if(result.ContainsKey("data"))LoadData((Dictionary<string,object>)result["data"],false);
+      }catch(Exception error){failure=error.Message;}
+      finally{Busy=false;EnableDictionaryControls(true);}
+      if(failure!=null){SetStatus("操作未完成");await Info("提示",failure);return;}
+      SetStatus(showDetails?message.Replace("\n"," · "):"");
+      if(showDetails)await Info("提示",message);
+      else ShowNotice(message);
+    }
+    private void OpenLocation(string location){
+      try{Process.Start(new ProcessStartInfo(location){UseShellExecute=true});}catch(Exception error){ShowInfo(error.Message);}
+    }
+    private void OpenFolder(string path){if(Busy)return;if(Directory.Exists(path))OpenLocation(path);else ShowInfo("目录尚不存在，请先安装输入法。");}
     private async void ShowInfo(string text){await Info("提示",text);}
-    private async Task Migrate(){if(!await RequireInstalled())return;using(var picker=new System.Windows.Forms.FolderBrowserDialog {Description="选择词库的新位置（将创建 RimeData 文件夹）",ShowNewFolderButton=true}){
-      if(picker.ShowDialog()!=System.Windows.Forms.DialogResult.OK)return;string target=IOPath.Combine(picker.SelectedPath,"RimeData");
-      if(!await Confirm("迁移词库","将词库复制到：\n"+target+"\n\n完成后切换到新位置，原目录完整保留。"))return;
-      await RunJob("migrate",new Dictionary<string,object>{{"target",target}},"正在复制词库并切换位置…",true);
+    private async Task Export(){if(!await RequireInstalled())return;using(var picker=new System.Windows.Forms.FolderBrowserDialog {Description="选择导出位置（将新建「用户数据」文件夹）",ShowNewFolderButton=true}){
+      if(picker.ShowDialog()!=System.Windows.Forms.DialogResult.OK)return;
+      await RunJob("export",new Dictionary<string,object>{{"target",picker.SelectedPath}},"正在导出个人数据…",true);
     }}
     private void RememberCustomColors(List<TextBox> fields){
       if(fields.Count!=3 || fields.Any(field=>!CustomColorMemory.IsHex(field.Text)) || String.IsNullOrWhiteSpace(rimeDir))return;
@@ -747,24 +1641,185 @@ namespace Mason {
       for(int i=0;i<fields.Count;i++){int fieldIndex=i;var picks=new WrapPanel {Margin=new Thickness(0,0,0,10)};var caption=Text(labels[i],12,"muted");caption.Width=104;picks.Children.Add(caption);
         foreach(string color in new[]{"#FFFFFF","#333333","#252525","#2563EB","#7958D6","#258267"}){string chosen=color;var swatch=Btn(null,delegate{fields[fieldIndex].Text=chosen.Substring(1);},26,"text",null,false,26);swatch.Padding=new Thickness(0);swatch.Content=new Ellipse {Width=22,Height=22,Fill=new SolidColorBrush(Parse(color)),Stroke=BrushOf("line"),StrokeThickness=1};AutomationProperties.SetName(swatch,"选择颜色 "+color);picks.Children.Add(swatch);}content.Children.Add(picks);}
       bool accepted=await ShowModal("自定义配色",content,true,delegate{return fields.All(field=>CustomColorMemory.IsHex(field.Text));});
-      if(accepted){for(int i=0;i<keys.Length;i++)cfg[keys[i]]="#"+fields[i].Text.ToUpperInvariant();cfg["scheme"]="__custom__";Changed();BuildPage();}
+      if(accepted){for(int i=0;i<keys.Length;i++)cfg[keys[i]]="#"+fields[i].Text.ToUpperInvariant();cfg["scheme"]="__custom__";RefreshPaletteSelection();Changed();DrawPreview(true);}
     }
+    private void AddLearningAction(StackPanel content,string description,string title,string kind){
+      var text=Text(description,14,"muted");
+      text.Margin=new Thickness(0,0,0,SectionActionGap);
+      content.Children.Add(text);
+      var button=SectionAction("查看已学习",async delegate{await ShowLearnedWords(title,kind);});
+      AutomationProperties.SetName(button,title+" · 查看已学习");
+      content.Children.Add(button);
+    }
+
+    public sealed class LearnedMapping {
+      public string Word {get;private set;}
+      public string Display {get;private set;}
+      public LearnedMapping(string code,string word) {Word=word;Display=String.IsNullOrEmpty(code)?word:code+" → "+word;}
+    }
+
+    private ListBox LearnedWordList() {
+      var entries=new ListBox {
+        Background=Brushes.Transparent, BorderThickness=new Thickness(0), Padding=new Thickness(0),
+        Foreground=BrushOf("text"), BorderBrush=BrushOf("line"), Tag=BrushOf("selected")
+      };
+      ScrollViewer.SetHorizontalScrollBarVisibility(entries,ScrollBarVisibility.Disabled);
+      ScrollViewer.SetVerticalScrollBarVisibility(entries,ScrollBarVisibility.Auto);
+      VirtualizingPanel.SetVirtualizationMode(entries,VirtualizationMode.Recycling);
+      entries.Resources[typeof(System.Windows.Controls.Primitives.ScrollBar)]=scroll.Resources[typeof(System.Windows.Controls.Primitives.ScrollBar)];
+      entries.Resources["RimeScrollTrackMargin"]=new Thickness(0,3,0,3);
+      entries.Resources["RimeScrollThumb"]=scroll.Resources["RimeScrollThumb"];
+      entries.Resources["RimeScrollHover"]=scroll.Resources["RimeScrollHover"];
+      entries.ItemContainerStyle=(Style)XamlReader.Parse(@"
+        <Style xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' TargetType='ListBoxItem'>
+          <Setter Property='Focusable' Value='False'/>
+          <Setter Property='HorizontalContentAlignment' Value='Stretch'/>
+          <Setter Property='Template'><Setter.Value><ControlTemplate TargetType='ListBoxItem'>
+            <ContentPresenter HorizontalAlignment='{TemplateBinding HorizontalContentAlignment}'/>
+          </ControlTemplate></Setter.Value></Setter>
+        </Style>");
+      entries.ItemTemplate=(DataTemplate)XamlReader.Parse(@"
+        <DataTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml'>
+          <Border BorderBrush='{Binding BorderBrush, RelativeSource={RelativeSource AncestorType=ListBox}}'
+                  BorderThickness='0,0,0,1' MinHeight='44'>
+            <DockPanel Margin='2,0,6,0'>
+              <Button DockPanel.Dock='Right' Content='删除' Tag='{Binding Word}' Width='64' Height='32' Cursor='Hand'
+                      Foreground='{Binding Foreground, RelativeSource={RelativeSource AncestorType=ListBox}}' Background='Transparent'
+                      ToolTip='删除该词的全部拼音记录' AutomationProperties.Name='{Binding Word, StringFormat=删除 {0}}'>
+                <Button.Template><ControlTemplate TargetType='Button'>
+                  <Border x:Name='Pill' CornerRadius='16' Background='{TemplateBinding Background}'>
+                    <ContentPresenter HorizontalAlignment='Center' VerticalAlignment='Center'/>
+                  </Border>
+                  <ControlTemplate.Triggers>
+                    <Trigger Property='IsMouseOver' Value='True'>
+                      <Setter TargetName='Pill' Property='Background' Value='{Binding Tag, RelativeSource={RelativeSource AncestorType=ListBox}}'/>
+                    </Trigger>
+                    <Trigger Property='IsKeyboardFocused' Value='True'>
+                      <Setter TargetName='Pill' Property='Background' Value='{Binding Tag, RelativeSource={RelativeSource AncestorType=ListBox}}'/>
+                    </Trigger>
+                    <Trigger Property='IsEnabled' Value='False'><Setter Property='Opacity' Value='0.45'/></Trigger>
+                  </ControlTemplate.Triggers>
+                </ControlTemplate></Button.Template>
+              </Button>
+              <TextBlock Text='{Binding Display}' ToolTip='{Binding Display}'
+                         FontSize='14' TextTrimming='CharacterEllipsis' VerticalAlignment='Center' Margin='0,0,8,0'/>
+            </DockPanel>
+          </Border>
+        </DataTemplate>");
+      return entries;
+    }
+
+    private async Task<LearnedMapping[]> ReadLearnedWords(string kind, string forget=null) {
+      var payload=new Dictionary<string,object> { {"kind",kind} };
+      if(forget!=null)payload.Add("word",forget);
+      var reply=await backend.Run(forget==null?"learned_words":"forget_word",payload,null);
+      if(!Convert.ToBoolean(reply["ok"]))throw new InvalidOperationException(Convert.ToString(reply["message"]));
+      var data=(Dictionary<string,object>)reply["data"];
+      object mappings;
+      if(!data.TryGetValue("mappings",out mappings))
+        return ((System.Collections.IEnumerable)data["words"]).Cast<string>().Select(word=>new LearnedMapping(null,word)).ToArray();
+      return ((System.Collections.IEnumerable)mappings).Cast<Dictionary<string,object>>()
+        .Select(entry=>new LearnedMapping(Convert.ToString(entry["code"]),Convert.ToString(entry["word"]))).ToArray();
+    }
+
+    private async Task ShowLearnedWords(string title, string kind) {
+      if(!ready || modalResult!=null || !await RequireInstalled())return;
+
+      var body=new StackPanel();
+      var search=new TextBox {
+        FontSize=14, Padding=new Thickness(13,0,13,0), Foreground=BrushOf("text"),
+        Background=Brushes.Transparent, BorderThickness=new Thickness(0), CaretBrush=BrushOf("text"),
+        VerticalContentAlignment=VerticalAlignment.Center
+      };
+      const string searchLabel="搜索拼音或词语";
+      AutomationProperties.SetName(search,searchLabel);
+      var hint=Text(searchLabel,14,"muted");
+      hint.Margin=new Thickness(13,0,13,0);
+      hint.IsHitTestVisible=false;
+      var searchField=new Grid();
+      searchField.Children.Add(search);
+      searchField.Children.Add(hint);
+      body.Children.Add(new Border {
+        Height=40, CornerRadius=new CornerRadius(20), Background=BrushOf("surface"),
+        BorderBrush=BrushOf("line"), BorderThickness=new Thickness(1), Child=searchField
+      });
+
+      var wordsList=LearnedWordList();
+      AutomationProperties.SetName(wordsList,"已学习的词");
+      var empty=Text("正在读取学习记录…",14,"muted");
+      empty.HorizontalAlignment=HorizontalAlignment.Center;
+      var listRegion=new Grid {Height=234,Margin=new Thickness(0,8,0,0)};
+      listRegion.Children.Add(wordsList);
+      listRegion.Children.Add(empty);
+      body.Children.Add(listRegion);
+      var notice=Text("",12,"muted");
+      notice.Visibility=Visibility.Collapsed;
+      body.Children.Add(notice);
+
+      LearnedMapping[] words=null;
+      Action filter=delegate {
+        hint.Visibility=search.Text.Length==0?Visibility.Visible:Visibility.Collapsed;
+        if(words==null)return;
+        string query=search.Text.Trim();
+        var matches=query.Length==0?words:words.Where(entry=>entry.Display.IndexOf(query,StringComparison.OrdinalIgnoreCase)>=0).ToArray();
+        wordsList.ItemsSource=matches;
+        empty.Text=words.Length==0?"暂无已学习的词":"没有匹配的词";
+        empty.Visibility=matches.Length==0?Visibility.Visible:Visibility.Collapsed;
+      };
+      search.TextChanged+=delegate {filter();};
+
+      var modal=ShowModal(title+"已学习",body,false,null,"关闭","text",64,420,search);
+      bool deleting=false;
+      wordsList.AddHandler(Button.ClickEvent,new RoutedEventHandler(async delegate(object sender,RoutedEventArgs e) {
+        var button=e.OriginalSource as Button;
+        var word=button==null?null:button.Tag as string;
+        if(word==null || deleting || modalClosing || modal.IsCompleted)return;
+        e.Handled=true;
+        deleting=true;
+        wordsList.IsEnabled=false;
+        notice.Visibility=Visibility.Collapsed;
+        try {
+          words=await ReadLearnedWords(kind,word);
+          if(!modal.IsCompleted && !modalClosing)filter();
+        } catch(Exception error) {
+          notice.Text="删除未完成。"+error.Message;
+          notice.Visibility=Visibility.Visible;
+        } finally {
+          deleting=false;
+          wordsList.IsEnabled=true;
+        }
+      }));
+
+      try {
+        words=await ReadLearnedWords(kind);
+        if(!modal.IsCompleted && !modalClosing)filter();
+      } catch(Exception error) {
+        empty.Text="读取学习记录失败";
+        notice.Text=error.Message;
+        notice.Visibility=Visibility.Visible;
+      }
+      await modal;
+    }
+
     public Task<bool> Info(string heading,string message){return ShowModal(heading,Text(message,14,"text"),false,null);}
     private Task<bool> Confirm(string heading,string message){return ShowModal(heading,Text(message,14,"text"),true,null);}
-    private Task<bool> ShowModal(string heading,UIElement body,bool cancelable,Func<bool> validate,string confirmText="确定",string confirmKind="text",double confirmWidth=64){
+    private Task<bool> ShowModal(string heading,UIElement body,bool cancelable,Func<bool> validate,string confirmText="确定",string confirmKind="text",double confirmWidth=64,double width=348,IInputElement initialFocus=null,Action<StackPanel> configureActions=null){
       if(modalResult!=null)return modalResult.Task;
       focusBeforeModal=qaFolder==null?Keyboard.FocusedElement:null;
       modalResult=new TaskCompletionSource<bool>();overlay.Children.Clear();overlay.Visibility=Visibility.Visible;
       var veil=new Border {Background=new SolidColorBrush(Color.FromArgb(86,0,0,0)),Opacity=0};overlay.Children.Add(veil);
-      modalCard=new Border {Width=348,MinHeight=172,CornerRadius=new CornerRadius(28),Background=BrushOf("dialog"),Padding=new Thickness(24,22,24,16),HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Center,RenderTransformOrigin=new Point(.5,.5),Opacity=0};overlay.Children.Add(modalCard);
+      modalCard=new Border {Width=width,MinHeight=172,CornerRadius=new CornerRadius(28),Background=BrushOf("dialog"),Padding=new Thickness(24,22,24,16),HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Center,RenderTransformOrigin=new Point(.5,.5),Opacity=0};overlay.Children.Add(modalCard);
       var content=new StackPanel();modalCard.Child=content;var label=Text(heading,22,"text");label.Margin=new Thickness(0,0,0,16);content.Children.Add(label);content.Children.Add(body);
       var actions=new StackPanel {Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right,Margin=new Thickness(0,20,0,0)};content.Children.Add(actions);
       if(cancelable){var cancel=Btn("取消",async delegate{await Dismiss(false);},64,"text",null,false,40);cancel.Background=Brushes.Transparent;actions.Children.Add(cancel);}
       SettingsButton confirm=null;if(confirmText!=null){confirm=Btn(confirmText,async delegate{if(validate!=null && !validate()){SetStatus("请输入6位十六进制颜色值。");return;}await Dismiss(true);},confirmWidth,confirmKind,null,false,40);if(confirmKind=="text")confirm.Background=Brushes.Transparent;actions.Children.Add(confirm);}
+      if(configureActions!=null)configureActions(actions);
       modalScale=new ScaleTransform(1.2,1.2);modalCard.RenderTransform=modalScale;frame.Effect=blur;
       veil.BeginAnimation(OpacityProperty,Motion.Number(0,1,Motion.DialogMs,Motion.Alert));modalCard.BeginAnimation(OpacityProperty,Motion.Number(0,1,Motion.DialogMs,Motion.Alert));
       modalScale.BeginAnimation(ScaleTransform.ScaleXProperty,Motion.Number(1.2,1,Motion.DialogMs,Motion.Alert));modalScale.BeginAnimation(ScaleTransform.ScaleYProperty,Motion.Number(1.2,1,Motion.DialogMs,Motion.Alert));
-      blur.BeginAnimation(BlurEffect.RadiusProperty,Motion.Number(0,6,Motion.DialogMs,Motion.Alert));if(qaFolder==null && confirm!=null)confirm.Focus();return modalResult.Task;
+      blur.BeginAnimation(BlurEffect.RadiusProperty,Motion.Number(0,6,Motion.DialogMs,Motion.Alert));
+      var target=initialFocus??confirm??actions.Children.OfType<SettingsButton>().FirstOrDefault();if(qaFolder==null && target!=null)Keyboard.Focus(target);
+      return modalResult.Task;
     }
     public async Task Dismiss(bool result){if(modalResult==null || modalClosing)return;modalClosing=true;var task=modalResult;
       if(!result && updateCancellation!=null)updateCancellation.Cancel();
@@ -782,13 +1837,16 @@ namespace Mason {
       Directory.CreateDirectory(qaFolder);Theme("light");await Task.Delay(300);Capture("settings-light");Capture("settings-light-125",1.25);Capture("settings-light-150",1.5);Capture("settings-light-200",2);Theme("dark");await Task.Delay(350);Capture("settings-dark");
       Height=900;await Task.Delay(160);Capture("settings-full-dark");Theme("light");await Task.Delay(250);Capture("settings-full-light");Height=740;await Task.Delay(140);
       Theme("system");await Task.Delay(300);Capture("settings-follow-system");Theme("dark");await Task.Delay(300);
-      cfg["fuzzy_enabled"]=false;Navigate("maintenance");await Task.Delay(250);Capture("input-dark-disabled");fuzzySwitch.IsChecked=true;cfg["fuzzy_nl"]=true;cfg["fuzzy_z_zh"]=true;cfg["fuzzy_an_ang"]=true;BuildPage();await Task.Delay(250);Capture("input-dark");Theme("light");await Task.Delay(250);Capture("input-light");fuzzySwitch.IsChecked=false;await Task.Delay(250);Capture("input-light-disabled");fuzzySwitch.IsChecked=true;await Task.Delay(250);scroll.ScrollToVerticalOffset(260);await Task.Delay(180);Capture("input-dictionary-light");
-      Navigate("guide");Theme("light");scroll.ScrollToTop();await Task.Delay(250);Capture("guide-light");scroll.ScrollToEnd();await Task.Delay(200);Capture("about-light");Theme("dark");await Task.Delay(250);Capture("about-dark");
-      Navigate("appearance");cfg["horizontal"]=true;cfg["fontsize"]=24;cfg["radius"]=20;BuildPage();scroll.ScrollToTop();await Task.Delay(220);Capture("candidate-max-font");
+      cfg["fuzzy_enabled"]=false;BuildContent();Navigate("maintenance");await Task.Delay(ScrollMs+50);Capture("input-dark-disabled");
+      cfg["fuzzy_enabled"]=true;cfg["fuzzy_nl"]=true;cfg["fuzzy_z_zh"]=true;cfg["fuzzy_an_ang"]=true;BuildContent();await Task.Delay(250);Capture("input-dark");
+      Theme("light");await Task.Delay(250);Capture("input-light");cfg["fuzzy_enabled"]=false;BuildContent();await Task.Delay(250);Capture("input-light-disabled");
+      LocateUpdateButton(true);await Task.Delay(ScrollMs+50);Capture("about-dictionary-light");
+      Navigate("guide");await Task.Delay(ScrollMs+50);Capture("guide-light");scroll.ScrollToEnd();await Task.Delay(200);Capture("about-light");Theme("dark");await Task.Delay(250);Capture("about-dark");
+      cfg["horizontal"]=true;cfg["fontsize"]=24;cfg["radius"]=20;BuildContent();Navigate("appearance");await Task.Delay(ScrollMs+50);Capture("candidate-max-font");
       Reset();Theme("light");await Task.Delay(250);var shown=Info("提示","界面提示测试。\n圆角与文字使用矢量抗锯齿绘制。");await Task.Delay(460);Capture("dialog-light");await Dismiss(true);await shown;
       Width=908;Height=640;await Task.Delay(180);scroll.ScrollToTop();Capture("settings-reference-size");
       scroll.ScrollToVerticalOffset(120);await Task.Delay(160);Capture("list-edge-fade");
-      File.WriteAllText(IOPath.Combine(qaFolder,"qa-result.json"),json.Serialize(new{renderer="WPF vector",pages=3,light_dark=true,dialog_spring_ms=Motion.DialogMs,segment_ms=Motion.SegmentMs,check_ms=Motion.CheckMs,layout="single column",status="captured for inspection"}),Encoding.UTF8);
+      File.WriteAllText(IOPath.Combine(qaFolder,"qa-result.json"),json.Serialize(new{renderer="WPF vector",sections=3,light_dark=true,dialog_spring_ms=Motion.DialogMs,segment_ms=Motion.SegmentMs,check_ms=Motion.CheckMs,layout="continuous scroll",status="captured for inspection"}),Encoding.UTF8);
       Close();
     }
   }

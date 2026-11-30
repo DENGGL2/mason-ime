@@ -6,7 +6,9 @@
 
 ## 功能与特点
 
-- **拼音输入**：完整本地词库、个人词条学习、简繁切换、12 组可选模糊音；支持云候选、日期时间、农历、符号和 Emoji。
+- **拼音输入**：全拼和六套双拼方案共用完整本地词库，支持个人词条学习、简繁切换、12 组可选模糊音，以及日期、符号和可开关的 Emoji 候选。
+- **输入内容**：云候选默认关闭，开启后在后台自动查询，以词语右上角的空心云朵标记来源；表情候选可独立开关。
+- **导出词库**：在所选位置新建“用户数据”文件夹，导出个人用户词库、短语和学习记录；保留当前词库位置。输入内容的说明见 [本地 2.4.11 功能说明](docs/input-content-2.4.11.md)。
 - **输入纠错**：本地识别相邻键的字母误按，优先生成对应中文候选；保留原始拼音，只把疑似错误的字母标红，可在输入页关闭。当前处理一次字母替换，合法全拼、简拼和混合拼音优先保留原候选。
 - **选词习惯**：输入页提供“柔性词频学习”。默认关闭时，同一编码主动选择同一词两次后置顶；开启时按词频权重调整排序。记录只保存在本机，切换模式后继续保留。
 - **外观自定义**：浅色、深色和跟随系统，横排 / 竖排、预设与自定义配色、圆角、字号，候选窗实时预览。
@@ -19,7 +21,7 @@
 
 ## 安装
 
-1. 从 [Releases](https://github.com/DENGGL2/mason-ime/releases/latest) 下载 `Mason-2.4.9-Windows.zip`，完整解压。
+1. 从 [Releases](https://github.com/DENGGL2/mason-ime/releases/latest) 下载 `Mason-2.4.11-Windows.zip`，完整解压。
 2. 运行文件夹内的 `Mason.Install.exe`，选择安装地址并开始安装。已有 Mason 会沿用原路径进行覆盖更新。
 3. 用 `Win + 空格` 切换输入法，从系统输入法右键菜单打开设置。
 
@@ -27,15 +29,15 @@
 
 2.4.9 起，“检查更新”发现新版会提供“立即更新”和“取消”，在窗口内完成下载和校验，再沿用现有路径覆盖升级。GitHub 匿名 API 额度用完时，自动读取官方发布页获取版本与校验值。详细流程、红点规则和验证说明见 [更新流程](docs/updates.md)。云候选和在线更新需要联网。
 
-## 最新设置界面
+## 设置界面截图
 
-以下为 Mason **2.4.9** 实际 WPF 界面的浅色 / 深色截图，展示外观、输入和指南页面；纠错开关、错误字母标红示例与柔性词频学习开关位于输入页。
+外观和关于页面截图保留 2.4.9 版本，输入页面另附 2.4.11 输入内容截图；它们用于展示窗口布局和输入设置。
 
 | 页面 | 浅色 | 深色 |
 | --- | --- | --- |
-| 外观 | <img src="docs/screenshots/appearance-light.png" alt="外观设置浅色" width="450"> | <img src="docs/screenshots/appearance-dark.png" alt="外观设置深色" width="450"> |
-| 输入 | <img src="docs/screenshots/input-light.png" alt="输入设置浅色" width="450"> | <img src="docs/screenshots/input-dark.png" alt="输入设置深色" width="450"> |
-| 指南 | <img src="docs/screenshots/guide-light.png" alt="指南与关于浅色" width="450"> | <img src="docs/screenshots/guide-dark.png" alt="指南与关于深色" width="450"> |
+| 外观（2.4.9） | <img src="docs/screenshots/appearance-light.png" alt="外观设置浅色" width="450"> | <img src="docs/screenshots/appearance-dark.png" alt="外观设置深色" width="450"> |
+| 输入（2.4.11） | <img src="docs/screenshots/input-content-2.4.11-light.png" alt="输入设置浅色" width="450"> | <img src="docs/screenshots/input-content-2.4.11-dark.png" alt="输入设置深色" width="450"> |
+| 关于（2.4.9） | <img src="docs/screenshots/guide-light.png" alt="关于页面浅色" width="450"> | <img src="docs/screenshots/guide-dark.png" alt="关于页面深色" width="450"> |
 
 ## 更新流程效果
 

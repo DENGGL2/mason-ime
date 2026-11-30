@@ -1,11 +1,12 @@
 -- One adjacent QWERTY key substitution, decoded by the existing Rime dictionary.
 -- No context.input rewriting, network calls, external processes or typo learning.
 local M = {}
+local learning = require('mason_learning')
 local marker = utf8.char(0x2063)
 local syllables
 local neighbors = {}
 local positions = {}
-for row, keys in ipairs({'qwertyuiop', 'asdfghjkl', 'zxcvbnm'}) do
+for row, keys in ipairs({'qwertyuiop', 'asdfghjkl;', 'zxcvbnm'}) do
   local offset = ({0, .25, .75})[row]
   for column = 1, #keys do positions[keys:sub(column, column)] = {column - 1 + offset, row - 1} end
 end
@@ -50,7 +51,8 @@ local function legal_part(input)
   end
   return reachable[#input] == true
 end
-local function legal(input)
+local function legal(input, env)
+  if env.double_codes then return env.double.parse(input, env.double_codes, false) end
   if input:sub(1, 1) == "'" or input:sub(-1) == "'" or input:find("''", 1, true) then return false end
   for part in input:gmatch("[^']+") do if not legal_part(part) then return false end end
   return true
@@ -95,8 +97,13 @@ local function marked_preedit(input, corrected_preedit, position)
 end
 
 function M.init(env)
-  env.enabled = env.engine.schema.config:get_bool('mason_correction/enabled') == true
-  if not env.enabled or not load_syllables() then env.enabled = false; return end
+  env.enabled = learning.option(env, 'mason_correction/enabled') == true
+  if not env.enabled then return end
+  local config = env.engine.schema.config
+  if config:get_string('mason_shuangpin/codes') then
+    env.double = require('mason_shuangpin')
+    env.double_codes = env.double.load(config)
+  elseif not load_syllables() then env.enabled = false; return end
   local function component(namespace, kind)
     return Component.Translator(env.engine, env.engine.schema, namespace, kind)
   end
@@ -113,7 +120,7 @@ end
 local function suggestions(input, segment, env)
   -- Complete legal syllables include normal text and unfinished word prefixes.
   -- Keep them intact instead of marking a valid letter while the user types.
-  if legal(input) then return {} end
+  if legal(input, env) then return {} end
   -- Abbreviations carry a spelling penalty even when they match a real word.
   -- The read-only lookup has sentence/completion disabled, so full-span lexical
   -- matches are valid without a score threshold; arbitrary sentences are not.
@@ -124,7 +131,7 @@ local function suggestions(input, segment, env)
     local original = input:sub(position, position)
     for _, neighbor in ipairs(neighbors[original] or {}) do
       local corrected = input:sub(1, position - 1) .. neighbor.letter .. input:sub(position + 1)
-      if legal(corrected) then variants[#variants + 1] = {
+      if legal(corrected, env) then variants[#variants + 1] = {
           input=corrected, position=position, distance=neighbor.distance} end
     end
   end
@@ -144,8 +151,14 @@ local function suggestions(input, segment, env)
           local frequency = math.max(0, cand.quality - 1.2)
           local score = 1.05 + math.min(.1, math.log(1 + frequency * 10000000) * .01) - variant.distance * .015
           best_frequency = math.max(best_frequency, frequency)
+          local preedit
+          if env.double_codes then
+            preedit = input:sub(1, variant.position) .. marker .. input:sub(variant.position + 1)
+          else
+            preedit = marked_preedit(input, cand.preedit or variant.input, variant.position)
+          end
           group[#group + 1] = {text=cand.text, quality=score, corrected=variant.input,
-            preedit=marked_preedit(input, cand.preedit or variant.input, variant.position),
+            preedit=preedit,
             position=variant.position, distance=variant.distance}
         end
         count = count + 1
@@ -166,9 +179,11 @@ local function suggestions(input, segment, env)
 end
 
 function M.func(input, segment, env)
+  local is_double = env.double_codes ~= nil
   if not env.enabled or env.engine.context:get_option('ascii_mode') or segment.start ~= 0
-      or not segment:has_tag('abc') or #input < 3 or #input > 32
-      or not input:match("^[a-z']+$") or input:sub(1, 1) == 'v' or input:sub(-1) == "'" then return end
+      or not segment:has_tag('abc') or #input < (is_double and 2 or 3) or #input > 32
+      or not input:match(is_double and "^[a-z][a-z;']*$" or "^[a-z']+$")
+      or (not is_double and input:sub(1, 1) == 'v') or input:sub(-1) == "'" then return end
   if env.cache_input ~= input then
     local ok, result = pcall(suggestions, input, segment, env)
     env.cache_input, env.cache = input, ok and result or {}

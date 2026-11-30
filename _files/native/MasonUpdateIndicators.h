@@ -22,6 +22,7 @@ inline Snapshot cached;
 inline std::wstring root;
 inline bool rootReady=false;
 inline void (*refreshLanguageBar)()=nullptr;
+inline bool (*showTaskbarMenu)(POINT)=nullptr;
 inline HBITMAP menuDot=nullptr;
 inline HBITMAP menuDotMask=nullptr;
 inline void RefreshTray();
@@ -90,8 +91,20 @@ using PopupFunction=BOOL(WINAPI*)(HMENU,UINT,int,int,int,HWND,const RECT*);
 using PopupExFunction=BOOL(WINAPI*)(HMENU,UINT,int,int,HWND,LPTPMPARAMS);
 inline PopupFunction popupOriginal=nullptr;
 inline PopupExFunction popupExOriginal=nullptr;
-inline BOOL WINAPI Popup(HMENU menu,UINT flags,int x,int y,int reserved,HWND owner,const RECT* area){if(KnownMenu(menu)){const auto value=Read();MenuBadges(menu,value);Seen(value);}return popupOriginal?popupOriginal(menu,flags,x,y,reserved,owner,area):FALSE;}
-inline BOOL WINAPI PopupEx(HMENU menu,UINT flags,int x,int y,HWND owner,LPTPMPARAMS area){if(KnownMenu(menu)){const auto value=Read();MenuBadges(menu,value);Seen(value);}return popupExOriginal?popupExOriginal(menu,flags,x,y,owner,area):FALSE;}
+inline BOOL WINAPI Popup(HMENU menu,UINT flags,int x,int y,int reserved,HWND owner,const RECT* area){
+  if(KnownMenu(menu)){
+    if(showTaskbarMenu && showTaskbarMenu(POINT{x,y}))return (flags&TPM_RETURNCMD)?FALSE:TRUE;
+    const auto value=Read();MenuBadges(menu,value);Seen(value);
+  }
+  return popupOriginal?popupOriginal(menu,flags,x,y,reserved,owner,area):FALSE;
+}
+inline BOOL WINAPI PopupEx(HMENU menu,UINT flags,int x,int y,HWND owner,LPTPMPARAMS area){
+  if(KnownMenu(menu)){
+    if(showTaskbarMenu && showTaskbarMenu(POINT{x,y}))return (flags&TPM_RETURNCMD)?FALSE:TRUE;
+    const auto value=Read();MenuBadges(menu,value);Seen(value);
+  }
+  return popupExOriginal?popupExOriginal(menu,flags,x,y,owner,area):FALSE;
+}
 inline bool OwnedModule(HMODULE module){wchar_t path[MAX_PATH]{};if(!GetModuleFileNameW(module,path,MAX_PATH))return false;const wchar_t* name=wcsrchr(path,L'\\');name=name?name+1:path;return _wcsicmp(name,L"WeaselServer.exe")==0 || _wcsicmp(name,L"weasel.dll")==0 || _wcsicmp(name,L"weaselx64.dll")==0 || _wcsicmp(name,L"weasel.ime")==0 || _wcsicmp(name,L"weaselx64.ime")==0;}
 inline bool OwnedAddress(void* address){HMODULE module=nullptr;return GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,reinterpret_cast<LPCWSTR>(address),&module) && OwnedModule(module);}
 inline void Patch(HMODULE module,void* original,void* replacement){

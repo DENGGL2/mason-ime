@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
@@ -56,7 +56,7 @@ namespace Mason.Install {
     bool LayoutReady(InstallPlan plan);
   }
   public static class InstallFiles {
-    public const string ProductVersion="2.4.9";
+    public const string ProductVersion="2.4.11";
     public const string EngineHash="cf509534a8f5f8af9c98ed7cbb8f135439f145a8cbe7e50ede42bb5b5ab45c29";
     public const string EngineUrl="https://github.com/rime/weasel/releases/download/0.17.4/weasel-0.17.4.0-installer.exe";
     public const string ReleaseApi="https://api.github.com/repos/gaboolic/rime-frost/releases/latest";
@@ -369,6 +369,7 @@ namespace Mason.Install {
       foreach(var file in manifest.Files){string source=InstallFiles.Source(plan.SourceDir,file.Path),relativeTarget=TargetRelative(file.Path),target=InstallFiles.Child(plan.AppDir,relativeTarget);if(!File.Exists(source))continue;
         if(!InstallFiles.Same(source,target) && (!File.Exists(target) || InstallFiles.Hash(target)!=file.Sha256))result.Add(new CopyItem {Source=source,Target=target,Group="程序",Relative=relativeTarget,Bytes=file.Bytes});
         if(!file.Path.StartsWith("_files/rime/",StringComparison.Ordinal))continue;string relative=file.Path.Substring("_files/rime/".Length);target=InstallFiles.Child(plan.UserDir,relative);
+        if(plan.ExistingComplete && relative=="rime.lua" && File.Exists(target))continue;
         if(plan.ApplicationUpdate && File.Exists(target) && relative!="rime.lua" && !relative.StartsWith("lua/",StringComparison.Ordinal))continue;
         if(File.Exists(target) && (relative=="custom_phrase.txt" || relative.EndsWith(".custom.yaml",StringComparison.OrdinalIgnoreCase) || (plan.ExistingComplete && InstallFiles.DictionaryFile(relative))))continue;
         if(dictionaryReady && dictionaryHashes.ContainsKey(relative))continue;
@@ -379,9 +380,7 @@ namespace Mason.Install {
       return result;
     }
     private List<CopyItem> CloudItems(){
-      int machine=InstallFiles.Machine(System.IO.Path.Combine(plan.EngineDir,"WeaselServer.exe"));if(machine!=0x14c && machine!=0x8664)throw new InvalidOperationException("当前引擎架构不支持此云输入组件。");
-      string directory=InstallFiles.Source(plan.SourceDir,"_files/cloud/"+(machine==0x8664?"out-mingw64":"out-mingw"));
-      var result=new List<CopyItem>();foreach(string source in Directory.GetFiles(directory,"*.dll")){if(InstallFiles.Machine(source)!=machine)throw new InvalidDataException("云输入组件与引擎架构不一致。");string target=InstallFiles.Child(plan.EngineDir,System.IO.Path.GetFileName(source));if(!File.Exists(target) || InstallFiles.Hash(target)!=InstallFiles.Hash(source))result.Add(new CopyItem {Source=source,Target=target,Group="引擎",Relative=System.IO.Path.GetFileName(source),Bytes=new FileInfo(source).Length});}return result;
+      return new List<CopyItem>(); // Cloud candidates use the bundled background worker.
     }
     private void StopForUpdate(){
       if(stopCompleted)return;stopped=true;platform.StopEngine(plan.EngineDir,Tick);stopCompleted=true;
@@ -402,9 +401,11 @@ namespace Mason.Install {
       var items=Items();totalCopy=items.Sum(x=>x.Bytes);copied=0;Directory.CreateDirectory(plan.AppDir);Directory.CreateDirectory(plan.UserDir);
       foreach(var item in items){CopyAtomic(item.Source,item.Target,delegate(long delta){copied+=delta;Emit("正在写入文件",item.Group=="词库"?"写入麻绳词库":"安装程序文件",totalCopy>0?100.0*copied/totalCopy:100,copied,totalCopy,0,false);});if(InstallFiles.Hash(item.Source)!=InstallFiles.Hash(item.Target))throw new IOException("写入文件校验失败："+item.Relative);}
       if(plan.ApplicationUpdate && plan.ExistingComplete){if(!File.Exists(InstallFiles.Child(plan.UserDir,"rime_frost.dict.yaml")) || !File.Exists(InstallFiles.Child(plan.UserDir,"rime.lua")))throw new InvalidDataException("现有词库配置不完整，请重新下载安装包。");return;}
-      var paths=new Dictionary<string,string>{{"schema_list",SchemaList(plan.UserDir) }};string custom=InstallFiles.Child(plan.UserDir,"default.custom.yaml");InstallFiles.AtomicText(custom,MergePatch(Read(custom),paths));
+      var paths=new Dictionary<string,string>{{"schema_list",SchemaList(plan.UserDir) }};string custom=InstallFiles.Child(plan.UserDir,"default.custom.yaml");
+      string defaults=Read(custom),selection=InputSchema(defaults);
+      InstallFiles.AtomicText(custom,MergePatch(defaults,paths));
       custom=InstallFiles.Child(plan.UserDir,"rime_frost.custom.yaml");InstallFiles.AtomicText(custom,MergePatch(Read(custom),new Dictionary<string,string>{{"switches/@1/reset",plan.Mode=="Hant"?"1":"0"}}));
-      custom=InstallFiles.Child(plan.UserDir,"user.yaml");InstallFiles.AtomicText(custom,SelectSchema(Read(custom)));
+      custom=InstallFiles.Child(plan.UserDir,"user.yaml");InstallFiles.AtomicText(custom,SelectSchema(Read(custom),selection));
       custom=InstallFiles.Child(plan.UserDir,"weasel.custom.yaml");if(File.Exists(custom))InstallFiles.AtomicText(custom,MergePatch(Read(custom),new Dictionary<string,string>{{"style/layout/hilite_spacing","2"}}));
       // The staged schema also receives an explicit default. Custom overrides remain separate and backed up.
       string schema=InstallFiles.Child(plan.UserDir,"rime_frost.schema.yaml");string text=Read(schema);var pattern=new Regex(@"(?m)^(  - name: traditionalization\s*\r?\n)(?:    reset:[^\r\n]*\r?\n)?");
@@ -438,11 +439,16 @@ namespace Mason.Install {
       if(block.Success)foreach(Match item in Regex.Matches(block.Groups[1].Value,@"schema:\s*['"" ]?([A-Za-z0-9_\-]+)")){string schema=item.Groups[1].Value;if(!schemas.Contains(schema))schemas.Add(schema);}
       return "\n"+String.Join("\n",schemas.Select(x=>"    - schema: "+x));
     }
-    public static string SelectSchema(string existing){
+    private static string InputSchema(string defaults){
+      var match=Regex.Match(defaults,@"(?m)^ +""schema_list/@before 0"": \{schema: (mason_sp_(?:natural|flypy|mspy|abc|pyjj|st))\} # mason-shuangpin-active[ \t]*\r?$");
+      return match.Success?match.Groups[1].Value:"rime_frost";
+    }
+    public static string SelectSchema(string existing,string schema="rime_frost"){
       if(Regex.IsMatch(existing,@"(?m)^var:[ \t]*[^\s#]"))throw new InvalidDataException("现有用户配置的 var 写法不兼容，原文件已保留。");
-      if(!Regex.IsMatch(existing,@"(?m)^var:\s*(?:#.*)?$"))return existing.TrimEnd()+"\nvar:\n  previously_selected_schema: rime_frost\n";
+      string selection="  previously_selected_schema: "+schema;
+      if(!Regex.IsMatch(existing,@"(?m)^var:\s*(?:#.*)?$"))return existing.TrimEnd()+"\nvar:\n"+selection+"\n";
       var lines=existing.Replace("\r\n","\n").Split('\n').ToList();int start=lines.FindIndex(x=>Regex.IsMatch(x,@"^var:\s*(?:#.*)?$")),end=start+1;while(end<lines.Count && (!Regex.IsMatch(lines[end],@"^\S") || lines[end].StartsWith("#")))end++;
-      int index=lines.FindIndex(start+1,end-start-1,x=>Regex.IsMatch(x,@"^  previously_selected_schema:"));if(index>=0)lines[index]="  previously_selected_schema: rime_frost";else lines.Insert(end,"  previously_selected_schema: rime_frost");return String.Join("\n",lines).TrimEnd()+"\n";
+      int index=lines.FindIndex(start+1,end-start-1,x=>Regex.IsMatch(x,@"^  previously_selected_schema:"));if(index>=0)lines[index]=selection;else lines.Insert(end,selection);return String.Join("\n",lines).TrimEnd()+"\n";
     }
     public static bool IndexesReady(string root,string mode,bool strict){
       foreach(string file in new[]{"build/rime_frost.prism.bin","build/rime_frost.table.bin","build/rime_frost.schema.yaml","build/default.yaml"}){string path=System.IO.Path.Combine(root,file.Replace('/',System.IO.Path.DirectorySeparatorChar));if(!File.Exists(path) || new FileInfo(path).Length==0)return false;}

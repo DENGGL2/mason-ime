@@ -54,7 +54,6 @@ engine:
   processors:
     - lua_processor@*select_character          # 以词定字
     - ascii_composer
-    - lua_processor@cloud_pinyin_processor    # 云拼音：按 Ctrl+T 触发一次（见 rime.lua）
     - recognizer
     - key_binder
     - speller
@@ -73,7 +72,6 @@ engine:
     - punct_translator
     - table_translator@frost_aux       # ` single-char aux lookup
     - script_translator
-    - lua_translator@cloud_pinyin_translator  # 云拼音候选（Ctrl+T 触发，取前 5 条）
     - lua_translator@*date_translator    # 时间、日期、星期
     - lua_translator@*lunar              # 农历
     - table_translator@custom_phrase    # 自定义短语 custom_phrase.txt

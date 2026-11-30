@@ -34,8 +34,9 @@ ui_names = {
     "Mason.NativeTools.dll", "Mason.ico", "default-appearance.yaml", "project-info.json"
 }
 script_names = {
-    "settings_backend.py", "settings_core.py", "mason_paths.py", "fuzzy_settings.py", "correction_settings.py", "dictionary_updater.py",
+    "settings_backend.py", "settings_core.py", "mason_paths.py", "fuzzy_settings.py", "correction_settings.py", "shuangpin_settings.py", "dictionary_updater.py",
     "github_updates.py", "application_updater.py", "update_state.py", "windows_notifications.py", "mason_notify.ps1",
+    "cloud_controller.py", "cloud_worker.py", "dictionary_exporter.py", "dictionary_usage.py", "learning_history.py",
     "_migrate_layout.ps1", "_settings_entry.ps1", "_menu_protocol.ps1", "_apply_ui.ps1", "_tray_menu.ps1",
     "_native_ui.ps1", "_brand_windows.ps1", "_refresh_taskbar.ps1"
 }
@@ -52,9 +53,10 @@ def include(relative):
     if len(parts) == 2:
         return relative.name == "weasel-0.17.4.0-installer.exe"
     if parts[1] == "rime":
-        return relative.name != "README.md"
+        return relative.name not in {"README.md", "cangjie5.dict.yaml", "luna_pinyin.dict.yaml", "stroke.dict.yaml",
+                                     "trigger.lua", "sougou.lua", "google.lua", "baidu.lua"}
     if parts[1] == "cloud":
-        return relative.name != "README.md"
+        return False  # The asynchronous worker replaces the legacy native HTTP plugin.
     if parts[1] == "native":
         return parts[2] in {"x64", "x86"} and relative.name in {"Mason.Menu.dll", "Mason.dll"}
     if parts[1] == "scripts":

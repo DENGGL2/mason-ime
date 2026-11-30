@@ -2,6 +2,7 @@
 #include <d2d1.h>
 #include <dwrite.h>
 #include <new>
+#include <functional>
 #include <utility>
 #include <vector>
 #include <intrin.h>
@@ -9,6 +10,8 @@
 #include "MasonCandidateMotion.h"
 #include "MasonServerNotifications.h"
 #include "MasonLangBarUpdates.h"
+#include "MasonCloudBadge.h"
+#include "MasonCloudRefresh.h"
 
 // Numeric diagnostics only: no input text or personal data is recorded.
 struct MasonTextDiagnosticData {
@@ -22,6 +25,20 @@ struct MasonTextDiagnosticData {
 extern "C" { MasonTextDiagnosticData MasonTextDiagnostics = {sizeof(MasonTextDiagnosticData)}; }
 #ifdef MASON_UPDATE_PROOF
 extern "C" __declspec(dllexport) void MasonProofSetUpdateRoot(const wchar_t* value){MasonUpdateIndicators::SetTestRoot(value?value:L"");}
+extern "C" __declspec(dllexport) void MasonProofSetTaskbarMenu(const wchar_t* user,const wchar_t* launcher){
+  MasonTaskbarMenu::proofInstallation={user?user:L"",launcher?launcher:L""};
+}
+extern "C" __declspec(dllexport) BOOL MasonProofCaptureTaskbarMenu(const wchar_t* path){
+  using namespace Gdiplus;
+  auto* menu=reinterpret_cast<MasonTaskbarMenu::Flyout*>(GetWindowLongPtrW(MasonTaskbarMenu::visible,GWLP_USERDATA));
+  if(!menu || !path)return FALSE;
+  Bitmap image(menu->width,menu->height,menu->width*4,PixelFormat32bppPARGB,static_cast<BYTE*>(menu->bits));
+  const CLSID png={0x557cf406,0x1a04,0x11d3,{0x9a,0x73,0,0,0xf8,0x1e,0xf3,0x2e}};
+  return image.Save(path,&png)==Ok;
+}
+extern "C" __declspec(dllexport) ITfKeyEventSink* MasonProofCloudSink(){MasonLangBarUpdates::FindItems();return MasonCloudRefresh::CurrentSink();}
+extern "C" __declspec(dllexport) BOOL MasonProofPollCloud(ITfContext* context){return MasonCloudRefresh::Poll(context);}
+extern "C" __declspec(dllexport) BOOL MasonProofFocusOwnerMatches(HWND foreground,HWND focus,HWND view){return MasonCloudRefresh::FocusOwnerMatches(foreground,focus,view);}
 #endif
 
 // Only the factories imported by Mason are wrapped. Shared system COM vtables
@@ -51,7 +68,9 @@ BOOL CALLBACK Initialize(PINIT_ONCE, PVOID, PVOID*) {
   HMODULE own = nullptr;
   if(!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
       reinterpret_cast<LPCWSTR>(&Initialize), &own))return FALSE;
-  MasonCandidateMotion::Install();MasonServerNotifications::Install();MasonUpdateIndicators::Install();return TRUE;
+  MasonUpdateIndicators::showTaskbarMenu=&MasonTaskbarMenu::Schedule;
+  MasonCandidateMotion::Install();MasonServerNotifications::Install();MasonUpdateIndicators::Install();
+  MasonCloudWorkerStart::Schedule();return TRUE;
 }
 
 // Direct2D resources accept render targets in other resource methods. Keep the
@@ -64,7 +83,12 @@ struct NativeTable {
   std::vector<void*> storage;
   std::vector<DWRITE_TEXT_RANGE> errors;
   std::wstring preedit;
+  bool cloudBadge=false;
+  MasonCloudBadge::Anchor cloudAnchor;
+  ID2D1PathGeometry* cloudOutline=nullptr;
+  float cloudOutlineSize=0;
   HDC boundDc=nullptr;RECT boundRect{};
+  ~NativeTable(){if(cloudOutline)cloudOutline->Release();}
 };
 std::vector<NativeTable*> nativeTables;
 constexpr size_t TableLimit = 512;
@@ -127,7 +151,7 @@ template<class Function> Function Original(void* object, size_t index) noexcept 
   ReleaseSRWLockShared(&targetLock); return result;
 }
 struct NativePatch { size_t index; void* method; };
-bool AdaptNativeObject(void* object, size_t minimum, const NativePatch* patches, size_t patchCount, const std::vector<DWRITE_TEXT_RANGE>* errors = nullptr, const std::wstring* preedit=nullptr) noexcept {
+bool AdaptNativeObject(void* object, size_t minimum, const NativePatch* patches, size_t patchCount, const std::vector<DWRITE_TEXT_RANGE>* errors = nullptr, const std::wstring* preedit=nullptr, bool cloud=false) noexcept {
   if (!object) return false;
   MEMORY_BASIC_INFORMATION objectRegion{};
   if (!VirtualQuery(object, &objectRegion, sizeof(objectRegion)) || !Readable(objectRegion) ||
@@ -143,6 +167,7 @@ bool AdaptNativeObject(void* object, size_t minimum, const NativePatch* patches,
     table->original = original;
     if (errors) table->errors = *errors;
     if (preedit) table->preedit = *preedit;
+    table->cloudBadge=cloud;
     if (NativeMethods(original,minimum,table->storage)) {
       for (size_t i = 0; i < patchCount; i++) table->storage[patches[i].index + 1] = patches[i].method;
       nativeTables.push_back(table);
@@ -184,12 +209,63 @@ std::vector<DWRITE_TEXT_RANGE> LayoutRanges(IDWriteTextLayout* layout) {
   } catch (...) { ReleaseSRWLockShared(&targetLock); throw; }
   ReleaseSRWLockShared(&targetLock); return ranges;
 }
-std::wstring LayoutPreedit(IDWriteTextLayout* layout) {
-  std::wstring text;if(!layout)return text;void** current=*reinterpret_cast<void***>(layout);
+MasonCorrectionText::Plan LayoutPlan(IDWriteTextLayout* layout) {
+  MasonCorrectionText::Plan plan;if(!layout)return plan;void** current=*reinterpret_cast<void***>(layout);
   AcquireSRWLockShared(&targetLock);
-  try{for(auto* table:nativeTables)if(table->storage.data()+1==current){text=table->preedit;break;}}
+  try{for(auto* table:nativeTables)if(table->storage.data()+1==current){plan.text=table->preedit;plan.errors=table->errors;plan.cloudBadge=table->cloudBadge;break;}}
   catch(...){ReleaseSRWLockShared(&targetLock);throw;}
-  ReleaseSRWLockShared(&targetLock);return text;
+  ReleaseSRWLockShared(&targetLock);return plan;
+}
+void ObserveCloudWord(ID2D1RenderTarget* target,D2D1_POINT_2F origin,IDWriteTextLayout* layout,const std::wstring& text) noexcept {
+  if(!MasonCloudRefresh::Enabled() || text.empty())return;
+  MasonCloudBadge::Anchor anchor;anchor.origin=origin;anchor.font=static_cast<IDWriteTextFormat*>(layout)->GetFontSize();
+  anchor.valid=SUCCEEDED(layout->GetMetrics(&anchor.metrics));
+  anchor.word=std::hash<std::wstring>{}(text);
+  void** current=*reinterpret_cast<void***>(target);AcquireSRWLockExclusive(&targetLock);
+  for(auto* table:nativeTables)if(table->storage.data()+1==current){table->cloudAnchor=anchor;break;}
+  ReleaseSRWLockExclusive(&targetLock);
+}
+D2D1_POINT_2F CloudOrigin(ID2D1RenderTarget* target,D2D1_POINT_2F origin,IDWriteTextLayout* layout,
+                          std::uint64_t* word=nullptr) noexcept {
+  MasonCloudBadge::Anchor anchor;void** current=*reinterpret_cast<void***>(target);AcquireSRWLockShared(&targetLock);
+  for(auto* table:nativeTables)if(table->storage.data()+1==current){anchor=table->cloudAnchor;break;}
+  ReleaseSRWLockShared(&targetLock);
+  if(word)*word=anchor.word?anchor.word:1;
+  return MasonCloudBadge::Position(anchor,origin,layout);
+}
+bool DrawCloudOutline(ID2D1RenderTarget* target,D2D1_POINT_2F origin,IDWriteTextLayout* layout,ID2D1Brush* brush) {
+  float size=0;if(FAILED(layout->GetFontSize(0,&size)))return false;
+  std::uint64_t word=0;
+  origin=CloudOrigin(target,origin,layout,&word);
+  if(!MasonCloudBadge::OutlineOrigin(origin,layout))return false;
+  void** current=*reinterpret_cast<void***>(target);ID2D1PathGeometry* shape=nullptr;
+  HDC dc=nullptr;RECT binding{};
+  AcquireSRWLockShared(&targetLock);
+  for(auto* table:nativeTables)if(table->storage.data()+1==current){
+    dc=table->boundDc;binding=table->boundRect;
+    if(table->cloudOutline && std::abs(table->cloudOutlineSize-size)<.01f){shape=table->cloudOutline;shape->AddRef();}
+    break;
+  }
+  ReleaseSRWLockShared(&targetLock);
+  if(!shape) {
+    shape=MasonCloudBadge::Outline(target,layout);if(!shape)return false;
+    ID2D1PathGeometry* previous=nullptr;
+    AcquireSRWLockExclusive(&targetLock);
+    for(auto* table:nativeTables)if(table->storage.data()+1==current) {
+      previous=table->cloudOutline;shape->AddRef();table->cloudOutline=shape;table->cloudOutlineSize=size;break;
+    }
+    ReleaseSRWLockExclusive(&targetLock);if(previous)previous->Release();
+  }
+  MasonCandidateMotion::GlyphPending glyph;
+  if(dc)try {
+    D2D1_RECT_F bounds{};
+    if(SUCCEEDED(shape->GetBounds(nullptr,&bounds)))
+      glyph=MasonCandidateMotion::BeforeCloudGlyph(dc,binding,target,origin,bounds,MasonCloudBadge::StrokeWidth,word);
+  }catch(...){}
+  MasonCloudBadge::DrawOutline(target,origin,brush,shape);
+  shape->Release();
+  try{MasonCandidateMotion::AfterGlyphs(target,glyph);}catch(...){}
+  return true;
 }
 MasonCandidateMotion::GlyphPending CaptureLetters(ID2D1RenderTarget* target,D2D1_POINT_2F origin,IDWriteTextLayout* layout,const std::wstring& text) {
   HDC dc=nullptr;RECT binding{};void** current=*reinterpret_cast<void***>(target);
@@ -200,6 +276,7 @@ MasonCandidateMotion::GlyphPending CaptureLetters(ID2D1RenderTarget* target,D2D1
 }
 void RecordPlan(const MasonCorrectionText::Plan& plan, UINT32 length) noexcept {
   InterlockedIncrement(&MasonTextDiagnostics.layouts);
+  if(plan.cloudBadge)InterlockedIncrement(&MasonCloudDiagnostics.badgeLayouts);
   if (plan.errors.empty()) return;
   InterlockedIncrement(&MasonTextDiagnostics.markedLayouts);
   InterlockedExchange(&MasonTextDiagnostics.lastMarkedStart, plan.errors.front().startPosition);
@@ -208,9 +285,9 @@ void RecordPlan(const MasonCorrectionText::Plan& plan, UINT32 length) noexcept {
 void AdaptLayout(IDWriteTextLayout** output, const MasonCorrectionText::Plan& plan) noexcept {
   if (!output || !*output) return;
   const bool preedit=MasonCandidateMotion::VisibleText(plan.text.data(),static_cast<UINT32>(plan.text.size()));
-  if(plan.errors.empty() && !preedit)return;
+  if(plan.errors.empty() && !preedit && !plan.cloudBadge)return;
   const NativePatch patch = {2, reinterpret_cast<void*>(&NativeRelease)};
-  AdaptNativeObject(*output, 67, &patch, 1, &plan.errors, preedit?&plan.text:nullptr);
+  AdaptNativeObject(*output, 67, &patch, 1, &plan.errors, preedit?&plan.text:nullptr,plan.cloudBadge);
 }
 using CreateLayoutFunction = HRESULT(STDMETHODCALLTYPE*)(IDWriteFactory*, const WCHAR*, UINT32,
     IDWriteTextFormat*, FLOAT, FLOAT, IDWriteTextLayout**);
@@ -221,7 +298,7 @@ HRESULT STDMETHODCALLTYPE NativeTextLayout(IDWriteFactory* factory, const WCHAR*
   try {
     const auto plan = MasonCorrectionText::Parse(text, length); RecordPlan(plan, length); MasonCandidateMotion::RecordText(plan.text.c_str(),length);
     const HRESULT result = original(factory, plan.text.c_str(), length, format, width, height, output);
-    if (SUCCEEDED(result)) AdaptLayout(output, plan); return result;
+    if (SUCCEEDED(result)) {if(plan.cloudBadge)MasonCloudBadge::Decorate(*output,length);AdaptLayout(output, plan);} return result;
   } catch (...) { return original(factory, text, length, format, width, height, output); }
 }
 using CreateGdiLayoutFunction = HRESULT(STDMETHODCALLTYPE*)(IDWriteFactory*, const WCHAR*, UINT32,
@@ -234,7 +311,7 @@ HRESULT STDMETHODCALLTYPE NativeGdiTextLayout(IDWriteFactory* factory, const WCH
   try {
     const auto plan = MasonCorrectionText::Parse(text, length); RecordPlan(plan, length); MasonCandidateMotion::RecordText(plan.text.c_str(),length);
     const HRESULT result = original(factory, plan.text.c_str(), length, format, width, height, pixels, transform, natural, output);
-    if (SUCCEEDED(result)) AdaptLayout(output, plan); return result;
+    if (SUCCEEDED(result)) {if(plan.cloudBadge)MasonCloudBadge::Decorate(*output,length);AdaptLayout(output, plan);} return result;
   } catch (...) { return original(factory, text, length, format, width, height, pixels, transform, natural, output); }
 }
 void AdaptWriteFactory(IDWriteFactory* factory) noexcept {
@@ -248,6 +325,11 @@ using BeginDrawFunction = void(STDMETHODCALLTYPE*)(ID2D1RenderTarget*);
 using EndDrawFunction = HRESULT(STDMETHODCALLTYPE*)(ID2D1RenderTarget*,D2D1_TAG*,D2D1_TAG*);
 void STDMETHODCALLTYPE NativeBeginDraw(ID2D1RenderTarget* target) noexcept {
   const auto original=Original<BeginDrawFunction>(target,48);if(!original)return;
+  if(MasonCloudRefresh::Enabled()) {
+    void** current=*reinterpret_cast<void***>(target);AcquireSRWLockExclusive(&targetLock);
+    for(auto* table:nativeTables)if(table->storage.data()+1==current){table->cloudAnchor=MasonCloudBadge::Anchor{};break;}
+    ReleaseSRWLockExclusive(&targetLock);
+  }
   MasonCandidateMotion::BeginTextFrame();original(target);
 }
 HRESULT STDMETHODCALLTYPE NativeEndDraw(ID2D1RenderTarget* target,D2D1_TAG* first,D2D1_TAG* second) noexcept {
@@ -261,14 +343,21 @@ void STDMETHODCALLTYPE NativeDrawLayout(ID2D1RenderTarget* target, D2D1_POINT_2F
     IDWriteTextLayout* layout, ID2D1Brush* normal, D2D1_DRAW_TEXT_OPTIONS options) noexcept {
   const auto original = Original<DrawLayoutFunction>(target, 28); if (!original) return;
   InterlockedIncrement(&MasonTextDiagnostics.drawLayouts);
+  MasonCorrectionText::Plan plan;
+  try{plan=LayoutPlan(layout);}catch(...){}
+  if(plan.cloudBadge) {
+    InterlockedIncrement(&MasonCloudDiagnostics.badgeDraws);
+    try{if(DrawCloudOutline(target,origin,layout,normal))return;}catch(...){}
+    original(target,CloudOrigin(target,origin,layout),layout,normal,options);return;
+  }
+  ObserveCloudWord(target,origin,layout,plan.text);
   MasonCandidateMotion::GlyphPending glyphs;
-  try{glyphs=CaptureLetters(target,origin,layout,LayoutPreedit(layout));}catch(...){}
+  try{glyphs=CaptureLetters(target,origin,layout,plan.text);}catch(...){}
   bool decorated=false;
   try {
-    const auto ranges = LayoutRanges(layout);
-    if (!ranges.empty()) {
+    if (!plan.errors.empty()) {
       InterlockedIncrement(&MasonTextDiagnostics.drawMarkedLayouts);
-      MasonCorrectionText::Draw(target, origin, layout, normal, ranges, options, original);decorated=true;
+      MasonCorrectionText::Draw(target, origin, layout, normal, plan.errors, options, original);decorated=true;
     }
   } catch (...) {}
   if(!decorated)original(target, origin, layout, normal, options);
@@ -308,6 +397,16 @@ void STDMETHODCALLTYPE NativeDrawText(ID2D1RenderTarget* target, const WCHAR* te
       }
       if (SUCCEEDED(result) && resource.layout) {
         const auto origin=D2D1::Point2F(bounds->left,bounds->top);
+        if(plan.cloudBadge) {
+          InterlockedIncrement(&MasonCloudDiagnostics.badgeDraws);
+          MasonCloudBadge::Decorate(resource.layout,length);
+          if(DrawCloudOutline(target,origin,resource.layout,normal))return;
+          auto draw=Original<DrawLayoutFunction>(target,28);
+          if(draw)draw(target,CloudOrigin(target,origin,resource.layout),resource.layout,normal,options);
+          else target->DrawTextLayout(CloudOrigin(target,origin,resource.layout),resource.layout,normal,options);
+          return;
+        }
+        ObserveCloudWord(target,origin,resource.layout,plan.text);
         auto glyphs=CaptureLetters(target,origin,resource.layout,plan.text);
         if(marked){
           InterlockedIncrement(&MasonTextDiagnostics.drawMarkedTexts);
@@ -395,6 +494,7 @@ extern "C" HRESULT WINAPI MasonDWriteCreateFactory(DWRITE_FACTORY_TYPE type, REF
   if (!InitOnceExecuteOnce(&initialize, Initialize, nullptr, nullptr)) return E_FAIL;
   MasonCandidateMotion::InstallFromCaller(_ReturnAddress());
   MasonLangBarUpdates::InstallOnThread();
+  MasonCloudRefresh::InstallOnThread();
   // A shared DirectWrite factory can already belong to the host application.
   // Mason receives an isolated native factory so only its own object is adapted.
   const auto nativeType = type == DWRITE_FACTORY_TYPE_SHARED ? DWRITE_FACTORY_TYPE_ISOLATED : type;
@@ -413,6 +513,7 @@ extern "C" HRESULT WINAPI MasonD2D1CreateFactory(D2D1_FACTORY_TYPE type, REFIID 
   if (!InitOnceExecuteOnce(&initialize, Initialize, nullptr, nullptr)) return E_FAIL;
   MasonCandidateMotion::InstallFromCaller(_ReturnAddress());
   MasonLangBarUpdates::InstallOnThread();
+  MasonCloudRefresh::InstallOnThread();
   const HRESULT result = createD2D(type, iid, options, output);
   if (SUCCEEDED(result) && output && *output) {
     ID2D1Factory* factory = nullptr;

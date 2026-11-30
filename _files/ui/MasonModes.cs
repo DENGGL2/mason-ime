@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Threading;
 
 namespace Mason.Input {
   public sealed class ModeState {
@@ -34,6 +35,14 @@ namespace Mason.Input {
     }
     public ModeState Toggle(string name){
       if(!Names.Contains(name))throw new ArgumentException("不支持的输入模式。");
+      using(var mutex=new Mutex(false,@"Local\Mason.ModeStore")){
+        bool owned;
+        try{owned=mutex.WaitOne(1000);}catch(AbandonedMutexException){owned=true;}
+        if(!owned)throw new IOException("输入模式正在更新。");
+        try{return ToggleLocked(name);}finally{mutex.ReleaseMutex();}
+      }
+    }
+    private ModeState ToggleLocked(string name){
       ModeState state=Read();state.Values[name]=!state.Values[name];state.Revision=Guid.NewGuid().ToString("N");
       Directory.CreateDirectory(user);string file=Path.Combine(user,CommandFile),temporary=Path.Combine(user,".mason-modes-new-"+state.Revision+".ini");
       using(var stream=new FileStream(temporary,FileMode.CreateNew,FileAccess.Write,FileShare.None))using(var writer=new StreamWriter(stream,new UTF8Encoding(false))){writer.Write(Serialize(state));writer.Flush();stream.Flush(true);}

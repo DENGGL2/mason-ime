@@ -24,12 +24,12 @@ public static class MasonUpdateSettingsProof {
     window.Loaded+=async delegate{
       try{
         for(int attempt=0;attempt<80 && !(bool)Read(window,"ready");++attempt)await Task.Delay(50);Require((bool)Read(window,"ready"),"Fixture settings did not initialize.");
-        Call(window,"LocateUpdateButton","guide");await Task.Delay(500);Capture(window,Path.Combine(args[1],"01-指南更新红点.png"));
+        Call(window,"LocateUpdateButton",false);await Task.Delay(500);Capture(window,Path.Combine(args[1],"01-关于更新红点.png"));
         var flags=(UpdateFlags)Read(window,"updateFlags");Require(flags.Application && flags.Dictionary,"Both update badges must be available.");
         var check=(Task)Call(window,"CheckUpdates");await Task.Delay(700);Require(window.Buttons.Any(button=>AutomationProperties.GetName(button)=="立即更新"),"Immediate update action missing.");Capture(window,Path.Combine(args[1],"02-发现新版本.png"));await window.Dismiss(false);await check;
         string log=Path.Combine(args[1],"actions.jsonl");Require(!File.ReadAllText(log).Contains("download_update"),"Canceling the check prompt started a download.");
-        Call(window,"LocateUpdateButton","maintenance");await Task.Delay(450);Capture(window,Path.Combine(args[1],"03-词库更新红点.png"));
-        Call(window,"Theme","dark");Call(window,"LocateUpdateButton","guide");await Task.Delay(500);Capture(window,Path.Combine(args[1],"04-深色指南更新红点.png"));
+        Call(window,"LocateUpdateButton",true);await Task.Delay(450);Capture(window,Path.Combine(args[1],"03-词库更新红点.png"));
+        Call(window,"Theme","dark");Call(window,"LocateUpdateButton",false);await Task.Delay(500);Capture(window,Path.Combine(args[1],"04-深色关于更新红点.png"));
         Call(window,"Theme","light");await Task.Delay(350);
         var download=(Task)Call(window,"UpdateApplication","2.4.10");await Task.Delay(800);Capture(window,Path.Combine(args[1],"05-窗口内下载.png"));await window.Dismiss(false);await download;
         Require(!File.ReadAllText(log).Contains("launch_update"),"Canceling download started the installer.");

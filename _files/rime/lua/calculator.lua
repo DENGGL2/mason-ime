@@ -5,11 +5,11 @@ local M = {}
 function M.init(env)
   local config = env.engine.schema.config
   env.name_space = env.name_space:gsub('^*', '')
-  M.prefix = config:get_string(env.name_space .. '/trigger') or 'V'
-  M.prefixes = { M.prefix }
-  local lowerPrefix = M.prefix:lower()
-  if lowerPrefix ~= M.prefix then
-    table.insert(M.prefixes, lowerPrefix)
+  local prefix = config:get_string(env.name_space .. '/trigger') or 'V'
+  env.prefixes = { prefix }
+  local lowerPrefix = prefix:lower()
+  if prefix ~= 'VV' and lowerPrefix ~= prefix then
+    table.insert(env.prefixes, lowerPrefix)
   end
 end
 
@@ -227,7 +227,7 @@ end
 -- 简单计算器
 function M.func(input, seg, env)
   local prefix = nil
-  for _, candidatePrefix in ipairs(M.prefixes) do
+  for _, candidatePrefix in ipairs(env.prefixes) do
     if startsWith(input, candidatePrefix) then
       prefix = candidatePrefix
       break

@@ -3,9 +3,8 @@ import copy
 import json
 import os
 from pathlib import Path
-import shutil
+import subprocess
 import sys
-import winreg
 import urllib.request
 import urllib.parse
 import urllib.error
@@ -13,10 +12,14 @@ import traceback
 import uuid
 import mason_paths
 import settings_core as core
-from dictionary_updater import read_update_state, state_text, update_dictionary, latest_release
+import dictionary_updater
+from dictionary_updater import read_update_state, state_text
 import application_updater
 import update_state
 import windows_notifications
+import cloud_controller
+from dictionary_exporter import export_dictionary
+from learning_history import learned_mappings
 
 
 def emit(value):
@@ -39,39 +42,13 @@ def validate(cfg):
     value['horizontal'] = bool(value['horizontal'])
     core.fuzzy_settings.validate(value)
     core.correction_settings.validate(value)
-    core.fuzzy_settings.validate(value)
+    core.shuangpin_settings.validate(value)
     for key in ('custom_bg','custom_fg','custom_hl'):
         if not core.re.fullmatch(r'#[0-9a-fA-F]{6}',value[key]):
             raise ValueError('颜色格式应为 #RRGGBB。')
     if not core.re.fullmatch(r'[A-Za-z0-9_\-]+',str(value['scheme'])):
         raise ValueError('主题名称格式无效。')
     return value
-
-
-def migrate(current, target, weasel):
-    current,target = Path(current).resolve(),Path(target).resolve()
-    if target == current or current in target.parents or target in current.parents:
-        raise RuntimeError('新位置与当前词库目录不能相同，也不能互相包含。')
-    if target.exists() and any(target.iterdir()):
-        raise RuntimeError('新位置已有文件，请选择空目录，避免覆盖。')
-    changed=False
-    try:
-        core.stop_server(weasel)
-        shutil.copytree(current,target,dirs_exist_ok=True)
-        with winreg.CreateKey(winreg.HKEY_CURRENT_USER,r'Software\Rime\Weasel') as key:
-            winreg.SetValueEx(key,'RimeUserDir',0,winreg.REG_SZ,str(target))
-        changed=True
-        ok,error=core.deploy(weasel)
-        if not ok:
-            raise RuntimeError(error)
-        return '词库位置已更新，原目录完整保留。'
-    except Exception:
-        if changed:
-            with winreg.CreateKey(winreg.HKEY_CURRENT_USER,r'Software\Rime\Weasel') as key:
-                winreg.SetValueEx(key,'RimeUserDir',0,winreg.REG_SZ,str(current))
-        raise
-    finally:
-        core.start_server(weasel)
 
 
 def project_info():
@@ -102,12 +79,21 @@ def log_update_error(action, error):
         pass
 
 
-def check_dictionary_availability(rime_dir):
-    release = latest_release()
-    installed = read_update_state(rime_dir)
-    available = str(installed.get('release_tag') or '').removeprefix('v') != release['tag'].removeprefix('v')
-    update_state.record(rime_dir, 'dictionary', release, available)
-    return release
+def check_dictionary_availability(rime_dir, details=False):
+    result = dictionary_updater.check_update(rime_dir, details=details)
+    update_state.record(rime_dir, 'dictionary', result['release'], result['has_update'])
+    return result
+
+
+def confirmed_dictionary_release(rime_dir, payload):
+    if 'tag' not in payload or not payload.get('cancel_token'):
+        raise RuntimeError('请重新打开设置，检查并确认要更新的词库。')
+    cached = (update_state.read(rime_dir).get('dictionary') or {}).get('release') or {}
+    same_asset = str(payload.get('asset_id')) == str(cached.get('asset_id'))
+    same_digest = payload.get('digest') and payload['digest'] == cached.get('digest')
+    if payload['tag'] != cached.get('tag') or not (same_asset or same_digest):
+        raise RuntimeError('词库发布信息已变化，请重新检查后更新。')
+    return dictionary_updater.validate_release(cached)
 
 
 def main():
@@ -116,6 +102,14 @@ def main():
     action = sys.argv[1] if len(sys.argv)>1 else 'state'
     try:
         payload = json.loads(sys.stdin.read() or '{}')
+        if action in ('learned_words', 'forget_word'):
+            user = Path(core.get_rime_dir())
+            if not user.is_dir() or not core.get_weasel_dir():
+                raise RuntimeError('请先安装麻绳输入法。')
+            mappings = learned_mappings(user, payload['kind'], payload['word'] if action == 'forget_word' else None)
+            words = list(dict.fromkeys(entry['word'] for entry in mappings))
+            emit(dict(type='result', ok=True, data={'words': words, 'mappings': mappings}))
+            return 0
         if action in ('check_update', 'watch_updates', 'download_update', 'launch_update'):
             rime_dir = core.get_rime_dir()
             folders = mason_paths.folders(__file__)
@@ -135,6 +129,7 @@ def main():
                 result = application_updater.launch(rime_dir, folders['app_dir'], payload['prepared_path'], int(payload['settings_pid']))
                 emit(dict(type='result', ok=True, message='正在打开覆盖升级窗口…', data=result))
             else:
+                cloud_controller.ensure_worker(rime_dir, core.load_config(rime_dir)['cloud_enabled'])
                 if update_state.claim_background_check(rime_dir):
                     for kind in ('application', 'dictionary'):
                         try:
@@ -151,6 +146,7 @@ def main():
         initial = state()
         rime,weasel = initial['rime_dir'],initial['weasel_dir']
         if action=='state':
+            cloud_controller.ensure_worker(rime, initial['cfg']['cloud_enabled'])
             emit(dict(type='result',ok=True,data=initial))
             return 0
         if not weasel or not os.path.isdir(rime):
@@ -158,35 +154,58 @@ def main():
         message=''
         if action=='save':
             cfg=validate(payload['cfg'])
-            core.save_config(rime,cfg)
-            ok,error=core.deploy(weasel)
-            if not ok:
-                raise RuntimeError('设置已保存，部署未完成：'+error)
-            message='设置已应用。'
+            cloud_controller.suspend(rime)
+            try:
+                if cfg['shuangpin_enabled'] or initial['cfg']['shuangpin_enabled']:
+                    core.apply_input_schema(rime,weasel,cfg)
+                else:
+                    core.save_config(rime,cfg)
+                    ok,error=core.deploy(weasel)
+                    if not ok:
+                        raise RuntimeError('设置已保存，部署未完成：'+error)
+                    try:
+                        core.refresh_candidate_appearance(rime,weasel)
+                    except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+                        raise RuntimeError('设置已保存，候选窗刷新未完成：'+str(error)) from error
+            finally:
+                cloud_controller.resume(rime)
+            message='设置已保存并应用'
         elif action=='deploy':
             ok,error=core.deploy(weasel)
             if not ok: raise RuntimeError(error)
             message='重新部署完成。'
+        elif action=='check_dictionary':
+            result = check_dictionary_availability(rime, details=True)
+            emit(dict(type='result', ok=True, data=result))
+            return 0
         elif action=='update':
-            release = {}
-            def dictionary_release():
-                release.update(check_dictionary_availability(rime))
-                return release
-            result=update_dictionary(rime,weasel,deploy_fn=core.deploy,
-                                    progress=lambda msg:emit(dict(type='progress',message=msg)),
-                                    release_provider=dictionary_release,
-                                    before_apply=lambda:core.stop_server(weasel),
-                                    after_apply=lambda:core.start_server(weasel))
+            release = confirmed_dictionary_release(rime, payload)
+            def before_dictionary_apply():
+                cloud_controller.suspend(rime)
+                core.stop_server(weasel)
+            def after_dictionary_apply():
+                try: core.start_server(weasel)
+                finally: cloud_controller.resume(rime)
+            with dictionary_updater.cancellation(payload.get('cancel_token')) as check_cancel:
+                result = dictionary_updater.update_dictionary(
+                    rime, weasel, deploy_fn=core.deploy, progress=lambda item: emit(dict(type='progress', **item)),
+                    release_provider=lambda: release, before_apply=before_dictionary_apply,
+                    after_apply=after_dictionary_apply, check_cancel=check_cancel)
             update_state.record(rime, 'dictionary', release, False)
             message=result.message
-        elif action=='migrate':
-            message=migrate(rime,payload['target'],weasel)
+        elif action=='export':
+            result=export_dictionary(rime,payload['target'],weasel,
+                progress=lambda msg:emit(dict(type='progress',message=msg)))
+            message=result['message']
         else:
             raise RuntimeError('不支持的操作。')
         emit(dict(type='result',ok=True,message=message,data=state()))
         return 0
+    except dictionary_updater.UpdateCanceled as exc:
+        emit(dict(type='result', ok=True, canceled=True, message=str(exc)))
+        return 0
     except Exception as exc:
-        if action in ('update', 'check_update', 'watch_updates', 'download_update', 'launch_update'):
+        if action in ('update', 'check_dictionary', 'check_update', 'watch_updates', 'download_update', 'launch_update'):
             log_update_error(action, exc)
         emit(dict(type='result',ok=False,message=str(exc)))
         return 1

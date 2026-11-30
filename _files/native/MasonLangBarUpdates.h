@@ -3,11 +3,13 @@
 #include <unordered_map>
 #include <memory>
 #include "MasonUpdateIndicators.h"
+#include "MasonTaskbarMenu.h"
 
 namespace MasonLangBarUpdates {
 using ReleaseFunction=ULONG(STDMETHODCALLTYPE*)(void*);
 using IconFunction=HRESULT(STDMETHODCALLTYPE*)(void*,HICON*);
 using MenuFunction=HRESULT(STDMETHODCALLTYPE*)(void*,ITfMenu*);
+using ClickFunction=HRESULT(STDMETHODCALLTYPE*)(void*,TfLBIClick,POINT,const RECT*);
 struct Binding {
   ITfLangBarItemButton* button=nullptr;
   ITfSource* source=nullptr;
@@ -66,7 +68,15 @@ public:
 };
 inline HRESULT STDMETHODCALLTYPE InitMenu(void* object,ITfMenu* menu) noexcept {
   AcquireSRWLockShared(&bindingsLock);Binding* binding=Find(object);MenuFunction original=binding?reinterpret_cast<MenuFunction>(binding->originalButton[8]):nullptr;ReleaseSRWLockShared(&bindingsLock);if(!original)return E_UNEXPECTED;
+  POINT point{};
+  if(menu && MasonTaskbarMenu::CursorOnTaskbar(point) && MasonTaskbarMenu::Schedule(point))return S_OK;
   try{auto state=MasonUpdateIndicators::Read();auto* proxy=new MenuProxy(menu,state);HRESULT result=original(object,proxy);proxy->Release();if(SUCCEEDED(result))MasonUpdateIndicators::Seen(state);return result;}catch(...){return original(object,menu);}
+}
+inline HRESULT STDMETHODCALLTYPE OnClick(void* object,TfLBIClick click,POINT point,const RECT* area) noexcept {
+  AcquireSRWLockShared(&bindingsLock);Binding* binding=Find(object);auto original=binding?reinterpret_cast<ClickFunction>(binding->originalButton[7]):nullptr;ReleaseSRWLockShared(&bindingsLock);
+  if(!original)return E_UNEXPECTED;
+  if(click==TF_LBI_CLK_RIGHT && MasonTaskbarMenu::Schedule(point))return S_OK;
+  return original(object,click,point,area);
 }
 
 inline bool Bind(ITfLangBarItemButton* button,ITfSource* source){
@@ -77,7 +87,7 @@ inline bool Bind(ITfLangBarItemButton* button,ITfSource* source){
   DWORD status=0;if(FAILED(button->GetStatus(&status)) || reinterpret_cast<BYTE*>(source)!=reinterpret_cast<BYTE*>(button)+sizeof(void*) || !Prefix(button,&prefix) || prefix.guid!=info.guidItem || prefix.references<=0 || prefix.references>1000000 || prefix.status!=status)return false;
   auto value=std::make_unique<Binding>();value->button=button;value->source=source;value->thread=GetCurrentThreadId();value->originalButton=table;value->originalSource=sourceTable;
   std::memcpy(value->buttonTable,table,sizeof(value->buttonTable));std::memcpy(value->sourceTable,sourceTable,sizeof(value->sourceTable));
-  value->buttonTable[2]=reinterpret_cast<void*>(&Release);value->buttonTable[8]=reinterpret_cast<void*>(&InitMenu);value->buttonTable[10]=reinterpret_cast<void*>(&GetIcon);value->sourceTable[2]=reinterpret_cast<void*>(&Release);
+  value->buttonTable[2]=reinterpret_cast<void*>(&Release);value->buttonTable[7]=reinterpret_cast<void*>(&OnClick);value->buttonTable[8]=reinterpret_cast<void*>(&InitMenu);value->buttonTable[10]=reinterpret_cast<void*>(&GetIcon);value->sourceTable[2]=reinterpret_cast<void*>(&Release);
   AcquireSRWLockExclusive(&bindingsLock);if(Find(button)){ReleaseSRWLockExclusive(&bindingsLock);return true;}Binding* raw=value.release();bindings[button]=raw;bindings[source]=raw;
   InterlockedExchangePointer(reinterpret_cast<PVOID volatile*>(button),raw->buttonTable);InterlockedExchangePointer(reinterpret_cast<PVOID volatile*>(source),raw->sourceTable);ReleaseSRWLockExclusive(&bindingsLock);
   InterlockedIncrement(&MasonUpdateDiagnostics.langBarHooks);return true;
@@ -98,7 +108,7 @@ inline void FindItems(){
     }item->Release();item=nullptr;
   }enumeration->Release();
 }
-inline void CALLBACK Tick(HWND,UINT,UINT_PTR,DWORD){try{const auto current=MasonUpdateIndicators::Read();if(++ticks==1)SetTimer(nullptr,timer,1500,&Tick);if(ticks<=3 || ticks%10==0)FindItems();if(!MasonUpdateIndicators::Same(threadState,current)){threadState=current;Refresh();}}catch(...){} }
+inline void CALLBACK Tick(HWND,UINT,UINT_PTR,DWORD){try{const auto current=MasonUpdateIndicators::Read();if(++ticks==1)SetTimer(nullptr,timer,500,&Tick);FindItems();if(!MasonUpdateIndicators::Same(threadState,current)){threadState=current;Refresh();}}catch(...){} }
 inline void InstallOnThread(){
   // Enumerate TSF items after activation/factory creation has returned. Calling
   // back into the thread manager inside those calls can re-enter TSF locks.

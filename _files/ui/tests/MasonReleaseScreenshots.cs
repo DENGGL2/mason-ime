@@ -32,15 +32,13 @@ public static class MasonReleaseScreenshots {
         for(int attempt=0;attempt<80 && !(bool)Read(window,"ready");attempt++)await Task.Delay(50);
         if(!(bool)Read(window,"ready"))throw new InvalidOperationException("Settings data did not initialize.");
         foreach(string page in new[]{"appearance","maintenance","guide"}){
-          Call(window,"Navigate",page);
           foreach(string theme in new[]{"light","dark"}){
-            Call(window,"Theme",theme);await Task.Delay(350);window.UpdateLayout();
-            ((ScrollViewer)Read(window,"scroll")).ScrollToTop();await Task.Delay(100);
+            Call(window,"Theme",theme);Call(window,"Navigate",page);await Task.Delay(350);window.UpdateLayout();
             string name=(page=="maintenance"?"input":page)+"-"+theme+".png";
             Capture(window,Path.Combine(args[1],name));
           }
         }
-        File.WriteAllText(Path.Combine(args[1],"capture-result.json"),new JavaScriptSerializer().Serialize(new{status="passed",renderer="actual WPF settings",backend="read-only installed state",pages=3,themes=2}),new UTF8Encoding(false));exit=0;
+        File.WriteAllText(Path.Combine(args[1],"capture-result.json"),new JavaScriptSerializer().Serialize(new{status="passed",renderer="actual WPF settings",backend="read-only installed state",sections=3,themes=2}),new UTF8Encoding(false));exit=0;
       }catch(Exception error){File.WriteAllText(Path.Combine(args[1],"capture-error.txt"),error.ToString(),new UTF8Encoding(false));}
       finally{window.Close();app.Shutdown(exit);}
     };

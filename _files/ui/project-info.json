@@ -1,7 +1,8 @@
 {
   "product": "Mason",
   "chinese_name": "麻绳输入法",
-  "version": "2.4.9",
+  "version": "2.4.11",
+  "build": "20261130",
   "license": "GPL-3.0",
   "github_url": "https://github.com/DENGGL2/mason-ime",
   "thanks": [
@@ -10,6 +11,7 @@
     "librime-lua",
     "白霜拼音",
     "雾凇拼音",
+    "Rime 双拼",
     "librime-cloud",
     "OpenCC",
     "FlClash"
