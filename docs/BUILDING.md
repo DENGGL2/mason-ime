@@ -24,6 +24,17 @@ python -B .\_files\scripts\build_release.py --output-dir .\release\Mason
 
 如果托管程序和原生组件已经编译好，可以传入 `--no-build` 仅生成运行目录。
 
+## 单文件安装器
+
+已有完整安装 ZIP 时，可用 `tools/setup/build_setup.ps1` 生成单文件离线安装器。它是直接启动的 Windows 窗体程序，ZIP 和版本校验信息都嵌入 EXE，显示校验与解包进度后再打开原有图形安装向导；不经过 IExpress 或隐藏的 PowerShell 启动壳。每次构建使用新的构建目录和输出文件名，保留构建材料供复核。
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\setup\build_setup.ps1 `
+  -PackageZip .\Mason-2.4.11-Windows.zip `
+  -OutputExe .\Mason-2.4.11-Setup.exe `
+  -BuildDir .\build\setup-2.4.11
+```
+
 ## 简拼与学习回归
 
 已有 Mason 安装时，可使用安装中的 Rime DLL 运行隔离测试；`--program` 指向包含 `rime.dll` 的程序目录：

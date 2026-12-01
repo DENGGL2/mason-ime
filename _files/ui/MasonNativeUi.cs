@@ -16,7 +16,7 @@ namespace Mason.NativeUi {
   }
   public sealed class MenuResource {
     public ushort Name,Language;
-    public byte[] Prefix;
+    public byte[] Prefix,RawBytes;
     public List<MenuItem> Items;
     public ushort[] CommandIds;
     public string[] Commands;
@@ -78,7 +78,7 @@ namespace Mason.NativeUi {
         if(name.ToInt64()<1 || name.ToInt64()>65535)return true;
         EnumLanguage languageCallback=delegate(IntPtr m,IntPtr t,IntPtr n,ushort lang,IntPtr data){try{
           byte[] bytes=ReadRaw(m,4,(int)n.ToInt64(),lang);using(var reader=new BinaryReader(new MemoryStream(bytes))){ushort version=reader.ReadUInt16(),offset=reader.ReadUInt16();if(version!=0 || offset>bytes.Length-4)throw new InvalidDataException("菜单格式不受支持。");var prefix=new byte[4+offset];Array.Copy(bytes,prefix,prefix.Length);reader.BaseStream.Position=prefix.Length;var items=ReadItems(reader,0);var ids=new List<ushort>();var labels=new List<string>();Collect(items,ids,labels);
-            if(ids.Contains(40008) && ids.Contains(40003))result.Add(new MenuResource {Name=(ushort)n.ToInt64(),Language=lang,Prefix=prefix,Items=items,CommandIds=ids.ToArray(),Commands=labels.ToArray()});
+            if(ids.Contains(40008) && ids.Contains(40003))result.Add(new MenuResource {Name=(ushort)n.ToInt64(),Language=lang,Prefix=prefix,RawBytes=bytes,Items=items,CommandIds=ids.ToArray(),Commands=labels.ToArray()});
           }return true;}catch(Exception error){failure=error;return false;}};
         bool success=EnumResourceLanguagesW(mod,type,name,languageCallback,IntPtr.Zero);GC.KeepAlive(languageCallback);return success && failure==null;
       };
@@ -108,7 +108,9 @@ namespace Mason.NativeUi {
     public static bool HasMIcon(string path,string icon,int group){
       var parts=IconParts(icon);byte[] expected=IconGroup(parts);ushort[] languages=IconLanguages(path,group);if(languages.Length==0)return false;IntPtr module=LoadLibraryExW(path,IntPtr.Zero,0x22);try{foreach(ushort language in languages){byte[] bytes=ReadRaw(module,14,group,language);if(bytes==null || !bytes.SequenceEqual(expected))return false;for(int i=0;i<parts.Length;i++){bytes=ReadRaw(module,3,0x7000+i,language);if(bytes==null || !bytes.SequenceEqual(parts[i].Data))return false;}}return true;}finally{FreeLibrary(module);}
     }
-    public static bool IsCompact(string path){var menus=Read(path);return menus.Length>0 && menus.All(x=>x.CommandIds.SequenceEqual(MenuCommandIds) && !x.Commands.Any(t=>t.Contains(" (&")));}
+    // Compare the complete serialized menu we generate, not just IDs and accelerators.
+    // An older Mason build can have the same command IDs and M icon while carrying stale labels or layout.
+    public static bool IsCompact(string path){var menus=Read(path);return menus.Length>0 && menus.All(x=>x.RawBytes!=null && x.RawBytes.SequenceEqual(MenuBytes(x)));}
     private static byte[] SectionBytes(string path,string section,out int offset){
       byte[] data=File.ReadAllBytes(path);int pe=BitConverter.ToInt32(data,0x3c),count=BitConverter.ToUInt16(data,pe+6),header=pe+24+BitConverter.ToUInt16(data,pe+20);
       for(int i=0;i<count;i++){int at=header+40*i;if(Encoding.ASCII.GetString(data,at,8).TrimEnd('\0')!=section)continue;int length=BitConverter.ToInt32(data,at+16);offset=BitConverter.ToInt32(data,at+20);var bytes=new byte[length];Array.Copy(data,offset,bytes,0,length);return bytes;}throw new InvalidDataException("没有找到原生命令数据区。");

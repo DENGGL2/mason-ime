@@ -193,7 +193,7 @@ namespace Mason.Install {
       if(!String.IsNullOrWhiteSpace(captureDir)){string key=value.Phase+(value.NeedsAttention?"-需要处理":value.BytesPerSecond>0 && value.Percent>=25?"-下载进度":value.Phase=="layout" && value.Percent>=45?"-迁移进度":"");Capture(key);}
     }
     private void BuildProgress(){
-      Height=400;ClearBody();actionState="";var column=Column();body.Children.Add(column);heading=T("正在准备安装",25,"text",true);column.Children.Add(heading);description=T("检查安装材料",14,"muted",false);description.Margin=new Thickness(0,8,0,18);description.MinHeight=24;description.MaxHeight=40;description.TextTrimming=TextTrimming.CharacterEllipsis;heading.Margin=new Thickness(0,0,0,24);
+      Height=400;ClearBody();actionState="";var column=Column();body.Children.Add(column);heading=T("正在准备安装",25,"text",true);column.Children.Add(heading);description=T("检查安装材料",14,"muted",false);description.Margin=new Thickness(0,8,0,18);description.MinHeight=24;description.MaxHeight=40;description.TextTrimming=TextTrimming.CharacterEllipsis;column.Children.Add(description);heading.Margin=new Thickness(0,0,0,24);
       var data=Column();var labels=new Grid();measure=T("正在处理",14,"text",true);labels.Children.Add(measure);speed=T("",13,"muted",false);speed.HorizontalAlignment=HorizontalAlignment.Right;labels.Children.Add(speed);data.Children.Add(labels);
       progress=new InstallProgressBar {Fill=B("primary"),Track=B("line"),Margin=new Thickness(0,15,0,12)};data.Children.Add(progress);elapsed=T("已用时 0 秒",12,"muted",false);data.Children.Add(elapsed);column.Children.Add(Card(data));
       stepList=Column();errorHint=T("",12,"muted",false);
@@ -202,7 +202,7 @@ namespace Mason.Install {
       stepList.Children.Clear();var steps=new List<string[]> {new[]{"prepare","检查安装材料"}};
       if((data.Completed??new string[0]).Contains("engine-download") || data.Phase=="engine-download")steps.Add(new[]{"engine-download","下载引擎"});
       if(Plan.UpdateDictionary)steps.Add(new[]{"dictionary-download","下载最新词库"});
-      steps.AddRange(new[]{new[]{"engine","检查输入法引擎"},new[]{"layout","整理安装目录"},new[]{"backup","备份现有文件"},new[]{"files","写入程序和词库"},new[]{"cloud","添加云输入"},new[]{"interface","应用新版界面"},new[]{"deploy","建立词库索引"},new[]{"verify","验证并启动"}});
+      steps.AddRange(new[]{new[]{"engine","检查输入法引擎"},new[]{"layout","整理安装目录"},new[]{"backup","备份现有文件"},new[]{"files","写入程序和词库"},new[]{"cloud","添加云输入"},new[]{"interface","应用新版界面"},new[]{"tray-menu","更新任务栏菜单"},new[]{"deploy","建立词库索引"},new[]{"verify","验证并启动"}});
       foreach(var step in steps){bool done=(data.Completed??new string[0]).Contains(step[0]),omitted=(data.Skipped??new string[0]).Contains(step[0]),active=data.Phase==step[0];var row=new Grid {Height=29};var icon=new Canvas {Width=20,Height=20,HorizontalAlignment=HorizontalAlignment.Left};row.Children.Add(icon);
         icon.Children.Add(new System.Windows.Shapes.Ellipse {Width=16,Height=16,Margin=new Thickness(2),Stroke=B(done || active?"primary":"line"),StrokeThickness=1.25,Fill=active || done?B("primary"):Brushes.Transparent});
         if(done)icon.Children.Add(new System.Windows.Shapes.Path {Data=Geometry.Parse("M 5,10 L 8,13 L 14,6"),Stroke=B("onPrimary"),StrokeThickness=1.35,StrokeStartLineCap=PenLineCap.Round,StrokeEndLineCap=PenLineCap.Round});
@@ -212,17 +212,22 @@ namespace Mason.Install {
     }
     private void BuildProgressActions(ProgressEvent data){
       footer.Children.Clear();Buttons.RemoveAll(x=>!themes.Children.Contains(x));var actions=FooterActions();
-      if(data.CanSkip && !data.NeedsAttention){skipButton=Button("跳过此步",112,"secondary",delegate{Send("skip");});actions.Children.Add(skipButton);}
-      secondary=Button(data.CanCancel?"取消安装":"安装中",112,data.CanCancel?"secondary":"text",delegate{Send("cancel");});secondary.Margin=new Thickness(actions.Children.Count>0?12:0,0,0,0);secondary.IsEnabled=data.CanCancel;actions.Children.Add(secondary);
-      if(data.NeedsAttention)ShowAttention(data);else HideAttention();
+      if(data.NeedsAttention && !data.CanSkip){
+        secondary=Button("取消安装",112,"secondary",delegate{Send("cancel");});actions.Children.Add(secondary);
+        primary=Button("重试",88,"primary",delegate{Send("retry");});primary.Margin=new Thickness(12,0,0,0);actions.Children.Add(primary);
+      }else{
+        if(data.CanSkip && !data.NeedsAttention){skipButton=Button("跳过此步",112,"secondary",delegate{Send("skip");});actions.Children.Add(skipButton);}
+        secondary=Button(data.CanCancel?"取消安装":"安装中",112,data.CanCancel?"secondary":"text",delegate{Send("cancel");});secondary.Margin=new Thickness(actions.Children.Count>0?12:0,0,0,0);secondary.IsEnabled=data.CanCancel;actions.Children.Add(secondary);
+      }
+      if(data.NeedsAttention && data.CanSkip)ShowAttention();else HideAttention();
     }
     private void HideAttention(){overlay.Visibility=Visibility.Collapsed;overlay.Children.Clear();contentFrame.Effect=null;contentFrame.IsHitTestVisible=true;}
-    private void ShowAttention(ProgressEvent data){
+    private void ShowAttention(){
       overlay.Children.Clear();overlay.Visibility=Visibility.Visible;contentFrame.IsHitTestVisible=false;var blur=new BlurEffect {Radius=6};contentFrame.Effect=blur;
-      overlay.Children.Add(new Border {Background=new SolidColorBrush(Colors.Black),Opacity=.24});var content=Column();content.Children.Add(T(data.CanSkip?"是否跳过当前步骤？":"此步骤还不能跳过",21,"text",true));
+      overlay.Children.Add(new Border {Background=new SolidColorBrush(Colors.Black),Opacity=.24});var content=Column();content.Children.Add(T("是否跳过当前步骤？",21,"text",true));
 
-      var note=T(data.CanSkip?"跳过后基本输入功能不受影响。":"这一步关系到输入法可用性，可重新检查后继续。",12,"muted",false);note.Margin=new Thickness(0,12,0,0);content.Children.Add(note);var actions=new StackPanel {Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right,Margin=new Thickness(0,22,0,0)};content.Children.Add(actions);
-      var exit=Button("退出",72,"text",delegate{closeAfterCancel=true;Send("cancel");});actions.Children.Add(exit);skipButton=Button(data.CanSkip?"跳过":"检查后继续",data.CanSkip?84:120,"secondary",delegate{Send(data.CanSkip?"skip":"check");});skipButton.Margin=new Thickness(6,0,0,0);actions.Children.Add(skipButton);primary=Button("重试",84,"primary",delegate{Send("retry");});primary.Margin=new Thickness(8,0,0,0);actions.Children.Add(primary);
+      var note=T("跳过后基本输入功能不受影响。",12,"muted",false);note.Margin=new Thickness(0,12,0,0);content.Children.Add(note);var actions=new StackPanel {Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right,Margin=new Thickness(0,22,0,0)};content.Children.Add(actions);
+      skipButton=Button("跳过",84,"secondary",delegate{Send("skip");});actions.Children.Add(skipButton);primary=Button("重试",84,"primary",delegate{Send("retry");});primary.Margin=new Thickness(8,0,0,0);actions.Children.Add(primary);
       var card=new Border {Width=470,Background=B("surface"),CornerRadius=new CornerRadius(22),Padding=new Thickness(24),VerticalAlignment=VerticalAlignment.Center,HorizontalAlignment=HorizontalAlignment.Center,Child=content};overlay.Children.Add(card);var scale=new ScaleTransform(1,1);card.RenderTransform=scale;card.RenderTransformOrigin=new Point(.5,.5);
       if(InstallMotion.Enabled && String.IsNullOrWhiteSpace(captureDir)){card.BeginAnimation(OpacityProperty,InstallMotion.Number(0,1,InstallMotion.DialogMs,InstallMotion.Alert));scale.BeginAnimation(ScaleTransform.ScaleXProperty,InstallMotion.Number(1.2,1,InstallMotion.DialogMs,InstallMotion.Alert));scale.BeginAnimation(ScaleTransform.ScaleYProperty,InstallMotion.Number(1.2,1,InstallMotion.DialogMs,InstallMotion.Alert));}if(String.IsNullOrWhiteSpace(captureDir))primary.Focus();
     }

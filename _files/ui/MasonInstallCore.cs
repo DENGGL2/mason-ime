@@ -55,6 +55,9 @@ namespace Mason.Install {
     void MigrateLayout(InstallPlan plan,Action<ProgressEvent> progress,Action tick);
     bool LayoutReady(InstallPlan plan);
   }
+  public interface ITrayMenuInstallPlatform {
+    void UpdateTrayMenu(InstallPlan plan,Action tick);
+  }
   public static class InstallFiles {
     public const string ProductVersion="2.4.11";
     public const string EngineHash="cf509534a8f5f8af9c98ed7cbb8f135439f145a8cbe7e50ede42bb5b5ab45c29";
@@ -115,7 +118,7 @@ namespace Mason.Install {
     }
     public static string SystemOutputMode(string language){return Regex.IsMatch(language??"",@"^zh-(?:Hant(?:-|$)|TW$|HK$|MO$)",RegexOptions.IgnoreCase)?"Hant":"Hans";}
   }
-  public sealed class WindowsInstallPlatform : IInstallPlatform,IInstallLayoutPlatform {
+  public sealed class WindowsInstallPlatform : IInstallPlatform,IInstallLayoutPlatform,ITrayMenuInstallPlatform {
     public bool IsAdministrator { get {return new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator);} }
     public string CurrentUserSid {get{return WindowsIdentity.GetCurrent().User.Value;}}
     public static string FindRegisteredEngine() {
@@ -214,6 +217,12 @@ namespace Mason.Install {
       Run(powershell,"-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "+InstallFiles.Quote(script)+" -WeaselDir "+InstallFiles.Quote(plan.EngineDir)+" -RimeUserDir "+InstallFiles.Quote(plan.UserDir),tick,90);
       script=MasonPaths.RuntimeFile(plan.AppDir,"scripts","_brand_windows.ps1");
       Run(powershell,"-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "+InstallFiles.Quote(script)+" -WeaselDir "+InstallFiles.Quote(plan.EngineDir)+" -RimeUserDir "+InstallFiles.Quote(plan.UserDir),tick,30);
+    }
+    public void UpdateTrayMenu(InstallPlan plan,Action tick){
+      string powershell=System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System),"WindowsPowerShell","v1.0","powershell.exe");
+      string script=MasonPaths.RuntimeFile(plan.AppDir,"scripts","_tray_menu.ps1");
+      string server=System.IO.Path.Combine(plan.EngineDir,"WeaselServer.exe");
+      Run(powershell,"-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "+InstallFiles.Quote(script)+" -ServerPath "+InstallFiles.Quote(server),tick,60);
     }
     public void Deploy(InstallPlan plan,Action tick){Run(System.IO.Path.Combine(plan.EngineDir,"WeaselDeployer.exe"),"/deploy",tick,600);}
     public void Publish(InstallPlan plan,string backupDir,string[] skipped){
@@ -318,6 +327,8 @@ namespace Mason.Install {
         Step("files","正在写入文件","安装程序、词库和简繁设置",false,WriteFiles,null);
         if(plan.InstallCloud)Step("cloud","正在安装云输入","添加云输入组件",true,WriteCloud,null);
         Step("interface","正在应用界面","连接新版设置窗口和候选词外观",true,delegate{platform.ConfigureInterface(plan,Tick);},null);
+        var trayMenuPlatform=platform as ITrayMenuInstallPlatform;
+        if(trayMenuPlatform!=null)Step("tray-menu","正在更新任务栏菜单","校验并写入最新版右键菜单",false,delegate{trayMenuPlatform.UpdateTrayMenu(plan,Tick);},null);
         Step("deploy","正在建立词库索引","首次部署可能需要几分钟，窗口会持续显示状态",false,delegate{
           platform.Deploy(plan,Tick);if(!IndexesReady(plan.UserDir,plan.Mode,true))throw new InvalidOperationException("部署程序已退出，但麻绳词库索引或默认方案未通过验证。");
         },delegate{return IndexesReady(plan.UserDir,plan.Mode,true);});
