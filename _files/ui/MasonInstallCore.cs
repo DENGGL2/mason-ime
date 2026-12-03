@@ -59,7 +59,7 @@ namespace Mason.Install {
     void UpdateTrayMenu(InstallPlan plan,Action tick);
   }
   public static class InstallFiles {
-    public const string ProductVersion="2.4.11";
+    public const string ProductVersion="2.4.12";
     public const string EngineHash="cf509534a8f5f8af9c98ed7cbb8f135439f145a8cbe7e50ede42bb5b5ab45c29";
     public const string EngineUrl="https://github.com/rime/weasel/releases/download/0.17.4/weasel-0.17.4.0-installer.exe";
     public const string ReleaseApi="https://api.github.com/repos/gaboolic/rime-frost/releases/latest";
@@ -258,6 +258,7 @@ namespace Mason.Install {
     private string dictionaryStage;
     private bool dictionaryReady;
     private bool dictionaryAlreadyLatest;
+    private bool localDictionaryFallbackUsed;
     private Dictionary<string,object> previousDictionaryState;
     private Dictionary<string,string> setupPreferences=new Dictionary<string,string>();
     private long copied,totalCopy;
@@ -275,12 +276,16 @@ namespace Mason.Install {
     private void Tick(){Emit(state.Title,state.Message,state.Percent,state.Bytes,state.TotalBytes,state.BytesPerSecond,false);}
     private string Command(){if(control==null)return null;var message=control();if(message==null || message.OperationId!=state.OperationId || message.Nonce==lastNonce)return null;lastNonce=message.Nonce;return message.Action;}
     private void CheckControl(){string action=Command();if(action=="cancel" && !writesStarted)throw new OperationCanceledException();if(action=="skip" && state.CanSkip)throw new SkipStepException();}
-    private bool Step(string phase,string title,string message,bool optional,Action action,Func<bool> validate){
+    private bool Step(string phase,string title,string message,bool optional,Action action,Func<bool> validate,bool preserveExistingDictionaryOnError=false){
       while(true){state=new ProgressEvent {Phase=phase,OperationId=Guid.NewGuid().ToString("N"),CanSkip=optional && !writesStarted};Emit(title,message,null,0,0,0,true);
         try {CheckControl();action();completed.Add(phase);state.CanSkip=false;Emit(title,"已完成",100,0,0,0,true);return true;}
         catch(SkipStepException){if(!optional)throw;skipped.Add(phase);Emit(title,"已跳过，使用本地安装内容继续。",null,0,0,0,true);return false;}
         catch(OperationCanceledException){throw;}
         catch(Exception error){
+          if(preserveExistingDictionaryOnError && CanReuseInstalledDictionary()){
+            localDictionaryFallbackUsed=true;skipped.Add(phase);state.Error=null;state.NeedsAttention=false;state.CanSkip=false;
+            Emit(title,phase=="dictionary-download"?"在线词库更新失败，已保留本地可用词库并继续安装。":"词库部署未成功，已保留本地可用词库并继续安装。",100,0,0,0,true);return false;
+          }
           state.NeedsAttention=true;state.Error=error.Message;state.CanSkip=optional || (validate!=null && SafeValidate(validate));state.Indeterminate=false;
           Emit("这一步需要处理",error.Message,0,0,0,0,true);
           if(control==null)throw;
@@ -296,6 +301,13 @@ namespace Mason.Install {
       }
     }
     private static bool SafeValidate(Func<bool> validate){try{return validate();}catch{return false;}}
+    private bool CanReuseInstalledDictionary(){
+      if(String.IsNullOrWhiteSpace(plan.ExistingVersion) || !plan.ExistingComplete)return false;
+      try{return IndexesReady(OriginalUserDir,plan.Mode,false);}catch{return false;}
+    }
+    private void SkipStep(string phase,string title,string message){
+      state=new ProgressEvent {Phase=phase,OperationId=Guid.NewGuid().ToString("N"),CanSkip=false};skipped.Add(phase);Emit(title,message,100,0,0,0,true);
+    }
     public InstallResult Run(){
       try {
         Step("prepare","正在准备安装","检查安装材料和当前版本",false,Prepare,null);
@@ -305,9 +317,12 @@ namespace Mason.Install {
           if(!File.Exists(installer)){Step("engine-download","正在下载引擎","本地缺少引擎安装包",false,delegate{installer=System.IO.Path.Combine(plan.RunDir,"weasel-installer-"+Guid.NewGuid().ToString("N")+".exe");Download(EngineDownloadUrl,installer,12431118,InstallFiles.EngineHash,24*1024*1024);},null);}
           else if(InstallFiles.Hash(installer)!=InstallFiles.EngineHash)throw new InvalidDataException("本地引擎安装包校验失败，请使用完整安装包重试。");
         }
+        bool keepLocalDictionary=false;
         if(plan.UpdateDictionary) {
-          bool fetched=Step("dictionary-download","正在更新词库","检查公开发布的最新词库",true,PrepareDictionary,null);
+          bool fetched=Step("dictionary-download","正在更新词库","检查公开发布的最新词库",true,PrepareDictionary,null,true);
           dictionaryReady=fetched && dictionaryReady;
+          keepLocalDictionary=!fetched && CanReuseInstalledDictionary();
+          if(keepLocalDictionary)localDictionaryFallbackUsed=true;
         }
         CheckControl();writesStarted=true;
         bool reuseEngine=platform.EngineUsable(plan.EngineDir);
@@ -329,15 +344,16 @@ namespace Mason.Install {
         Step("interface","正在应用界面","连接新版设置窗口和候选词外观",true,delegate{platform.ConfigureInterface(plan,Tick);},null);
         var trayMenuPlatform=platform as ITrayMenuInstallPlatform;
         if(trayMenuPlatform!=null)Step("tray-menu","正在更新任务栏菜单","校验并写入最新版右键菜单",false,delegate{trayMenuPlatform.UpdateTrayMenu(plan,Tick);},null);
-        Step("deploy","正在建立词库索引","首次部署可能需要几分钟，窗口会持续显示状态",false,delegate{
+        if(keepLocalDictionary)SkipStep("deploy","正在建立词库索引","在线词库未能更新，已保留当前可用词库并跳过部署。");
+        else Step("deploy","正在建立词库索引","首次部署可能需要几分钟，窗口会持续显示状态",false,delegate{
           platform.Deploy(plan,Tick);if(!IndexesReady(plan.UserDir,plan.Mode,true))throw new InvalidOperationException("部署程序已退出，但麻绳词库索引或默认方案未通过验证。");
-        },delegate{return IndexesReady(plan.UserDir,plan.Mode,true);});
+        },delegate{return IndexesReady(plan.UserDir,plan.Mode,true);},true);
         Step("verify","正在验证安装","确认默认方案、设置入口和输入法服务",false,delegate{
-          if(!IndexesReady(plan.UserDir,plan.Mode,true))throw new InvalidOperationException("词库验证未通过，请重新部署。");
+          if(!IndexesReady(plan.UserDir,plan.Mode,true) && !(localDictionaryFallbackUsed && CanReuseInstalledDictionary()))throw new InvalidOperationException("词库验证未通过，请重新部署。");
           platform.StartEngine(plan.EngineDir,Tick);if(!platform.EngineRunning(plan.EngineDir))throw new InvalidOperationException("输入法服务启动后退出了，请重试并查看日志。");stopped=false;stopCompleted=false;
-          if(dictionaryReady || dictionaryAlreadyLatest)SaveDictionaryState();platform.Publish(plan,backupDir,skipped.ToArray());
+          if((dictionaryReady || dictionaryAlreadyLatest) && !localDictionaryFallbackUsed)SaveDictionaryState();platform.Publish(plan,backupDir,skipped.ToArray());
         },null);
-        string time=DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");return new InstallResult {Ok=true,Message=skipped.Count==0?"安装完成":"安装完成，部分可选功能已跳过",AppDir=plan.AppDir,EngineDir=plan.EngineDir,UserDir=plan.UserDir,BackupDir=backupDir,CompletedAt=time,DictionaryStatus=dictionaryAlreadyLatest?"词库已是最新":dictionaryReady?DateTime.Now.ToString("yyyy-MM-dd HH:mm")+" 词库已更新到最新":null,Skipped=skipped.ToArray()};
+        string time=DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");return new InstallResult {Ok=true,Message=localDictionaryFallbackUsed?"安装完成，已保留现有词库。":skipped.Count==0?"安装完成":"安装完成，部分可选功能已跳过",AppDir=plan.AppDir,EngineDir=plan.EngineDir,UserDir=plan.UserDir,BackupDir=backupDir,CompletedAt=time,DictionaryStatus=localDictionaryFallbackUsed?"已保留本地词库":dictionaryAlreadyLatest?"词库已是最新":dictionaryReady?DateTime.Now.ToString("yyyy-MM-dd HH:mm")+" 词库已更新到最新":null,Skipped=skipped.ToArray()};
       } catch(OperationCanceledException){return new InstallResult {Canceled=true,Message=writesStarted?"安装未完成，备份和已写入的文件已保留，可以重新安装。":"已取消安装，现有输入法保持原状。",AppDir=plan.AppDir,UserDir=plan.UserDir,BackupDir=backupDir,Skipped=skipped.ToArray()};}
       catch(Exception error){return new InstallResult {Message=error.Message,AppDir=plan.AppDir,UserDir=plan.UserDir,BackupDir=backupDir,Skipped=skipped.ToArray()};}
       finally {if(stopped && !String.IsNullOrWhiteSpace(plan.EngineDir)){try{platform.StartEngine(plan.EngineDir,null);}catch{}}}
@@ -381,7 +397,8 @@ namespace Mason.Install {
         if(!InstallFiles.Same(source,target) && (!File.Exists(target) || InstallFiles.Hash(target)!=file.Sha256))result.Add(new CopyItem {Source=source,Target=target,Group="程序",Relative=relativeTarget,Bytes=file.Bytes});
         if(!file.Path.StartsWith("_files/rime/",StringComparison.Ordinal))continue;string relative=file.Path.Substring("_files/rime/".Length);target=InstallFiles.Child(plan.UserDir,relative);
         if(plan.ExistingComplete && relative=="rime.lua" && File.Exists(target))continue;
-        if(plan.ApplicationUpdate && File.Exists(target) && relative!="rime.lua" && !relative.StartsWith("lua/",StringComparison.Ordinal))continue;
+        bool managedInputSchema=relative=="default.yaml" || relative=="rime_frost.schema.yaml" || relative=="symbols_v.yaml";
+        if(plan.ApplicationUpdate && File.Exists(target) && relative!="rime.lua" && !relative.StartsWith("lua/",StringComparison.Ordinal) && !managedInputSchema)continue;
         if(File.Exists(target) && (relative=="custom_phrase.txt" || relative.EndsWith(".custom.yaml",StringComparison.OrdinalIgnoreCase) || (plan.ExistingComplete && InstallFiles.DictionaryFile(relative))))continue;
         if(dictionaryReady && dictionaryHashes.ContainsKey(relative))continue;
         if(!File.Exists(target) || InstallFiles.Hash(target)!=file.Sha256)result.Add(new CopyItem {Source=source,Target=target,Group="词库",Relative=relative,Bytes=file.Bytes});
@@ -411,21 +428,24 @@ namespace Mason.Install {
     private void WriteFiles(){
       var items=Items();totalCopy=items.Sum(x=>x.Bytes);copied=0;Directory.CreateDirectory(plan.AppDir);Directory.CreateDirectory(plan.UserDir);
       foreach(var item in items){CopyAtomic(item.Source,item.Target,delegate(long delta){copied+=delta;Emit("正在写入文件",item.Group=="词库"?"写入麻绳词库":"安装程序文件",totalCopy>0?100.0*copied/totalCopy:100,copied,totalCopy,0,false);});if(InstallFiles.Hash(item.Source)!=InstallFiles.Hash(item.Target))throw new IOException("写入文件校验失败："+item.Relative);}
-      if(plan.ApplicationUpdate && plan.ExistingComplete){if(!File.Exists(InstallFiles.Child(plan.UserDir,"rime_frost.dict.yaml")) || !File.Exists(InstallFiles.Child(plan.UserDir,"rime.lua")))throw new InvalidDataException("现有词库配置不完整，请重新下载安装包。");return;}
+      if(plan.ApplicationUpdate && plan.ExistingComplete){if(!File.Exists(InstallFiles.Child(plan.UserDir,"rime_frost.dict.yaml")) || !File.Exists(InstallFiles.Child(plan.UserDir,"rime.lua")))throw new InvalidDataException("现有词库配置不完整，请重新下载安装包。");ConfigureUserSchema();return;}
       var paths=new Dictionary<string,string>{{"schema_list",SchemaList(plan.UserDir) }};string custom=InstallFiles.Child(plan.UserDir,"default.custom.yaml");
       string defaults=Read(custom),selection=InputSchema(defaults);
       InstallFiles.AtomicText(custom,MergePatch(defaults,paths));
       custom=InstallFiles.Child(plan.UserDir,"rime_frost.custom.yaml");InstallFiles.AtomicText(custom,MergePatch(Read(custom),new Dictionary<string,string>{{"switches/@1/reset",plan.Mode=="Hant"?"1":"0"}}));
       custom=InstallFiles.Child(plan.UserDir,"user.yaml");InstallFiles.AtomicText(custom,SelectSchema(Read(custom),selection));
       custom=InstallFiles.Child(plan.UserDir,"weasel.custom.yaml");if(File.Exists(custom))InstallFiles.AtomicText(custom,MergePatch(Read(custom),new Dictionary<string,string>{{"style/layout/hilite_spacing","2"}}));
-      // The staged schema also receives an explicit default. Custom overrides remain separate and backed up.
+      // Managed schema resources are refreshed on updates; keep the selected language mode and custom patches.
+      ConfigureUserSchema();
+      if(!File.Exists(InstallFiles.Child(plan.UserDir,"rime_frost.dict.yaml")) || !File.Exists(InstallFiles.Child(plan.UserDir,"rime.lua")))throw new InvalidDataException("词库和扩展配置不完整，请重新下载安装包。");
+      Emit("正在写入文件","程序和默认方案已写入",100,copied,totalCopy,0,true);
+    }
+    private void ConfigureUserSchema(){
       string schema=InstallFiles.Child(plan.UserDir,"rime_frost.schema.yaml");string text=Read(schema);var pattern=new Regex(@"(?m)^(  - name: traditionalization\s*\r?\n)(?:    reset:[^\r\n]*\r?\n)?");
       if(!pattern.IsMatch(text))throw new InvalidDataException("方案中没有找到简繁开关，已停止部署。");text=pattern.Replace(text,"$1    reset: "+(plan.Mode=="Hant"?"1":"0")+"\n",1);
       text=text.Replace("lua_processor@*cloud_pinyin_processor","lua_processor@cloud_pinyin_processor").Replace("lua_translator@*cloud_pinyin_translator","lua_translator@cloud_pinyin_translator");
       if(!plan.InstallCloud)text=Regex.Replace(text,@"(?m)^    - lua_(?:processor@cloud_pinyin_processor|translator@cloud_pinyin_translator)[^\r\n]*\r?\n","");
       InstallFiles.AtomicText(schema,text);
-      if(!File.Exists(InstallFiles.Child(plan.UserDir,"rime_frost.dict.yaml")) || !File.Exists(InstallFiles.Child(plan.UserDir,"rime.lua")))throw new InvalidDataException("词库和扩展配置不完整，请重新下载安装包。");
-      Emit("正在写入文件","程序和默认方案已写入",100,copied,totalCopy,0,true);
     }
     private void WriteCloud(){var items=CloudItems();long total=items.Sum(x=>x.Bytes),done=0;foreach(var item in items)CopyAtomic(item.Source,item.Target,delegate(long delta){done+=delta;Emit("正在安装云输入","写入云输入组件",total>0?100.0*done/total:100,done,total,0,false);});}
     private static void CopyAtomic(string source,string target,Action<long> progress){
@@ -477,7 +497,7 @@ namespace Mason.Install {
       Exception interruption=null;using(var timer=new System.Threading.Timer(delegate{try{CheckControl();}catch(Exception error){interruption=error;request.Abort();}},null,150,150))try{
         using(var response=(HttpWebResponse)request.GetResponse())using(var reader=new StreamReader(response.GetResponseStream(),Encoding.UTF8)){var value=new StringBuilder();char[] buffer=new char[4096];int count;while((count=reader.Read(buffer,0,buffer.Length))>0){value.Append(buffer,0,count);if(value.Length>2*1024*1024)throw new InvalidDataException("词库发布信息超出预期大小。");if(interruption!=null)throw interruption;}payload=value.ToString();}
         if(interruption!=null)throw interruption;
-      }catch(WebException error){if(interruption!=null)throw interruption;throw new InvalidOperationException("无法检查词库更新。可以重试，或跳过并使用本地词库。",error);}
+      }catch(WebException error){if(interruption!=null)throw interruption;throw new InvalidOperationException("无法检查词库更新："+error.Message+"。可以重试，或跳过并使用本地词库。",error);}
       var data=InstallFiles.Json.Deserialize<Dictionary<string,object>>(payload);var assets=((System.Collections.IEnumerable)data["assets"]).Cast<object>().OfType<Dictionary<string,object>>();Dictionary<string,object> asset=assets.FirstOrDefault(x=>Convert.ToString(x["name"])=="rime-frost-schemas.zip");if(asset==null)throw new InvalidDataException("最新发布没有找到完整词库包。");
       string url=Convert.ToString(asset["browser_download_url"]);var address=new Uri(url);if(!(AllowLoopbackForVerification && address.IsLoopback) && (address.Scheme!="https" || address.Host!="github.com" || !address.AbsolutePath.StartsWith("/gaboolic/rime-frost/releases/download/")))throw new InvalidDataException("词库下载地址不符合预期。");
       long size=Convert.ToInt64(asset["size"]);if(size<=0 || size>160L*1024*1024)throw new InvalidDataException("词库包大小超出预期。");
@@ -503,7 +523,7 @@ namespace Mason.Install {
           output.Flush(true);if(expectedBytes>0 && readBytes!=expectedBytes)throw new InvalidDataException("下载未完整完成，请重试。");
         }
         if(interruption!=null)throw interruption;if(!String.IsNullOrWhiteSpace(expectedHash) && InstallFiles.Hash(target)!=expectedHash.ToLowerInvariant())throw new InvalidDataException("下载文件的 SHA-256 校验失败。");completedDownload=true;
-      }catch(WebException error){if(interruption!=null)throw interruption;throw new InvalidOperationException("下载连接中断或等待超时。可以重试"+(state.CanSkip?"，或跳过并使用本地词库。":"。"),error);}
+      }catch(WebException error){if(interruption!=null)throw interruption;throw new InvalidOperationException("词库下载失败："+error.Message+"。可以重试"+(state.CanSkip?"，或跳过并使用本地词库。":"。"),error);}
       finally{if(!completedDownload)Emit(state.Title,"下载尚未完成，未写入已安装的词库。",null,readBytes,expectedBytes,speed,true);}
       Emit(state.Title,"下载已完成，校验通过",100,readBytes,expectedBytes,speed,true);
     }

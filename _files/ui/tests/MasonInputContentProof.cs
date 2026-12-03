@@ -62,7 +62,7 @@ public static class MasonInputContentProof {
       Call(window,"Theme","light");Pump(250);Call(window,"Navigate","guide");Pump(360);Layout(window);
       list=(StackPanel)Read(window,"list");
       Check(Find(list,"常用快捷键")==null,"Removed shortcut section remained.");
-      foreach(var code in new[]{"/fh","/bq","/jt","/sx","/szq","/pk","Win + .","uriyue"})Check(Find(list,code)!=null,"Missing guide code: "+code);
+      foreach(var code in new[]{"uufh","uubq","uujt","uusx","uuszq","uupk","Win + .","uriyue"})Check(Find(list,code)!=null,"Missing guide code: "+code);
       Check(((Grid)Read(window,"footerRegion")).Visibility==Visibility.Visible,"About hid its footer.");
       ((SettingsSwitch)Read(window,"cloudSwitch")).IsChecked=true;
       Wait((Task)Call(window,"Save"));

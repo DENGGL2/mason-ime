@@ -30,9 +30,9 @@ python -B .\_files\scripts\build_release.py --output-dir .\release\Mason
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\setup\build_setup.ps1 `
-  -PackageZip .\Mason-2.4.11-Windows.zip `
-  -OutputExe .\Mason-2.4.11-Setup.exe `
-  -BuildDir .\build\setup-2.4.11
+  -PackageZip .\Mason-2.4.12-Windows.zip `
+  -OutputExe .\Mason-2.4.12-Setup.exe `
+  -BuildDir .\build\setup-2.4.12
 ```
 
 ## 简拼与学习回归

@@ -18,6 +18,29 @@ import update_state
 MAX_DOWNLOAD = 256 * 1024 * 1024
 MAX_EXPANDED = 1024 * 1024 * 1024
 MAX_FILES = 2500
+RELEASE_NOTES_2_4_12 = [
+    "优化部分内容体验",
+    "新增中英文逗号句号自适应输入功能",
+    "斜杠/触发快捷键改为双击输入uu触发",
+]
+
+
+def _release_notes(release, version):
+    body = str(release.get("notes") or "")
+    section = re.search(r"(?im)^#{1,6}\s*更新内容\s*$([\s\S]*?)(?=^#{1,6}\s|\Z)", body)
+    content = section.group(1) if section else body
+    items = []
+    for line in content.splitlines():
+        line = line.strip()
+        if line.startswith(("- ", "* ", "+ ")):
+            line = line[2:].strip()
+        elif section or not line:
+            continue
+        if line:
+            items.append(line)
+    if items:
+        return items
+    return RELEASE_NOTES_2_4_12[:] if version == "2.4.12" else []
 
 
 def check(info, *, progress=lambda message: None, release_provider=None):
@@ -32,7 +55,7 @@ def check(info, *, progress=lambda message: None, release_provider=None):
     message = ("发现新版本 " + latest + "，当前版本 " + current + "。" if available
                else "当前版本 " + current + " 已是最新。")
     return {"has_update": available, "current_version": current, "latest_version": latest,
-            "message": message, "release": release}
+            "message": message, "release_notes": _release_notes(release, latest), "release": release}
 
 
 def _sha(path):

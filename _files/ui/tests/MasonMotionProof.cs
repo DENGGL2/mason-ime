@@ -64,7 +64,7 @@ public static class MasonMotionProof {
         var palette=window.Buttons.Where(button=>button.Kind=="palette").ToArray();
         Require(palette.Length==4 && AutomationProperties.GetName(palette[0])=="石墨灰","Graphite was not the first palette.");
         var aboutLabels=((StackPanel)aboutCards[0].Child).Children.OfType<TextBlock>().Select(label=>label.Text).ToArray();
-        Require(aboutLabels.Contains("词库") && aboutLabels.Contains("快捷键") && aboutLabels.Contains("Mason 2.4.11"),"About headings were missing.");
+        Require(aboutLabels.Contains("词库") && aboutLabels.Contains("快捷键") && aboutLabels.Contains("Mason 2.4.12"),"About headings were missing.");
         Require(inputCards.Length==3 && inputCards[1].Margin.Top==10 && inputCards[2].Margin.Top==10,"The three input cards did not use compact spacing.");
         Require(aboutCards.Length==1 && ((FrameworkElement)Read(window,"updateButton")).IsDescendantOf(aboutCards[0]) &&
           ((FrameworkElement)Read(window,"checkUpdatesButton")).IsDescendantOf(aboutCards[0]),"About did not combine the dictionary, guide and update in one card.");

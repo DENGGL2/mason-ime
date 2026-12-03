@@ -92,10 +92,10 @@ try:
     check(visible==(args.emoji=='on'),'Emoji switch did not control actual candidates.')
     result['emoji_candidates']=emoji['candidates']
     examples={}
-    for code in ('/fh','/bq','/jt','/sx','/szq','/pk','uriyue','rj','rq','sj','xq','nl'):
+    for code in ('uufh','uubq','uujt','uusx','uuszq','uupk','uriyue','rj','rq','sj','xq','nl'):
         rime.clear();data=rime.type(code)
         examples[code]=[item['text'] for item in data['candidates'][:3]]
-        if code.startswith('/'):check(bool(data['candidates']),'Missing symbol code: '+code)
+        if code.startswith('uu'):check(bool(data['candidates']),'Missing symbol code: '+code)
     check('明' in examples['uriyue'],'Radical lookup changed.')
     result['guide_examples']=examples
     for code in ('u','user','ubuntu','update'):

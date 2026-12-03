@@ -43,10 +43,11 @@ function M.func(input, env)
   end
   local count = 0
   local cloud_seen = {}
+  local explicit_symbols = raw:match('^uu[%w]+$') ~= nil
   learning.filter(input, env, function(cand)
-    -- Explicit /symbol codes still work. The switch controls automatic emoji,
+    -- Explicit uu symbol codes still work. The switch controls automatic emoji,
     -- including emoji returned directly by a cloud provider or a user entry.
-    if not emoji_enabled and raw:sub(1,1) ~= '/' and emoji_text(cand.text) then return end
+    if not emoji_enabled and not explicit_symbols and emoji_text(cand.text) then return end
     if cloud_words[cand.text] then
       if cloud_seen[cand.text] then return end
       cloud_seen[cand.text] = true

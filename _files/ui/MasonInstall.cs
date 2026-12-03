@@ -25,11 +25,11 @@ using Mason.Common;
 using IOPath=System.IO.Path;
 
 [assembly: TargetFramework(".NETFramework,Version=v4.8",FrameworkDisplayName=".NET Framework 4.8")]
-[assembly: AssemblyTitle("麻绳输入法 · 安装")]
+[assembly: AssemblyTitle("Mason输入法 · 安装")]
 [assembly: AssemblyProduct("Mason")]
-[assembly: AssemblyDescription("麻绳输入法安装与更新")]
-[assembly: AssemblyVersion("2.4.11.0")]
-[assembly: AssemblyFileVersion("2.4.11.0")]
+[assembly: AssemblyDescription("Mason输入法安装与更新")]
+[assembly: AssemblyVersion("2.4.12.0")]
+[assembly: AssemblyFileVersion("2.4.12.0")]
 
 namespace Mason.Install {
   // The same parameters used by Mason.Settings, checked against FlClash v0.9.3.
@@ -131,10 +131,10 @@ namespace Mason.Install {
       if(updateMode)Plan.Mode=ExistingOutputMode(Plan);
       if(args.Contains("--update-dictionary"))Plan.UpdateDictionary=true;
       if(args.Contains("--traditional"))Plan.Mode="Hant";
-      Title="麻绳输入法 · 安装";Width=620;Height=430;MinWidth=580;MinHeight=380;ResizeMode=ResizeMode.CanMinimize;WindowStartupLocation=WindowStartupLocation.CenterScreen;FontFamily=new FontFamily("Segoe UI, Microsoft YaHei UI");FontSize=14;UseLayoutRounding=true;if(args.Contains("--no-activate"))ShowActivated=false;
+      Title="Mason输入法 · 安装";Width=620;Height=430;MinWidth=580;MinHeight=380;ResizeMode=ResizeMode.CanMinimize;WindowStartupLocation=WindowStartupLocation.CenterScreen;FontFamily=new FontFamily("Segoe UI, Microsoft YaHei UI");FontSize=14;UseLayoutRounding=true;if(args.Contains("--no-activate"))ShowActivated=false;
       TextOptions.SetTextRenderingMode(this,TextRenderingMode.Grayscale);TextOptions.SetTextFormattingMode(this,TextFormattingMode.Display);
       foreach(string key in new[]{"bg","surface","soft","text","muted","line","outline","primary","onPrimary","selected","error","transparent"})brushes[key]=new SolidColorBrush(Color(key));
-      if(updateMode)Title="麻绳输入法 · 更新";BuildShell();if(updateMode)BuildUpgradeWaiting();else BuildWelcome();SystemEvents.UserPreferenceChanged+=SystemThemeChanged;
+      if(updateMode)Title="Mason输入法 · 更新";BuildShell();if(updateMode)BuildUpgradeWaiting();else BuildWelcome();SystemEvents.UserPreferenceChanged+=SystemThemeChanged;
       Closed+=delegate{SystemEvents.UserPreferenceChanged-=SystemThemeChanged;if(poll!=null)poll.Stop();if(worker!=null)worker.Dispose();};
       Loaded+=async delegate{SetNativeTheme();if(updateMode){await StartApplicationUpgrade();return;}Capture("01-准备安装");if(args.Contains("--start"))await Dispatcher.InvokeAsync(StartInstall);};
       Closing+=OnClosing;
@@ -219,14 +219,15 @@ namespace Mason.Install {
         if(data.CanSkip && !data.NeedsAttention){skipButton=Button("跳过此步",112,"secondary",delegate{Send("skip");});actions.Children.Add(skipButton);}
         secondary=Button(data.CanCancel?"取消安装":"安装中",112,data.CanCancel?"secondary":"text",delegate{Send("cancel");});secondary.Margin=new Thickness(actions.Children.Count>0?12:0,0,0,0);secondary.IsEnabled=data.CanCancel;actions.Children.Add(secondary);
       }
-      if(data.NeedsAttention && data.CanSkip)ShowAttention();else HideAttention();
+      if(data.NeedsAttention && data.CanSkip)ShowAttention(data);else HideAttention();
     }
     private void HideAttention(){overlay.Visibility=Visibility.Collapsed;overlay.Children.Clear();contentFrame.Effect=null;contentFrame.IsHitTestVisible=true;}
-    private void ShowAttention(){
+    private void ShowAttention(ProgressEvent data){
       overlay.Children.Clear();overlay.Visibility=Visibility.Visible;contentFrame.IsHitTestVisible=false;var blur=new BlurEffect {Radius=6};contentFrame.Effect=blur;
-      overlay.Children.Add(new Border {Background=new SolidColorBrush(Colors.Black),Opacity=.24});var content=Column();content.Children.Add(T("是否跳过当前步骤？",21,"text",true));
-
-      var note=T("跳过后基本输入功能不受影响。",12,"muted",false);note.Margin=new Thickness(0,12,0,0);content.Children.Add(note);var actions=new StackPanel {Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right,Margin=new Thickness(0,22,0,0)};content.Children.Add(actions);
+      overlay.Children.Add(new Border {Background=new SolidColorBrush(Colors.Black),Opacity=.24});var content=Column();content.Children.Add(T(data.Phase=="dictionary-download"?"词库安装未成功":"是否跳过当前步骤？",21,"text",true));
+      string reason=String.IsNullOrWhiteSpace(data.Error)?"未提供错误详情。":data.Error;
+      var failure=T("失败原因："+reason,13,"error",false);failure.Margin=new Thickness(0,12,0,0);content.Children.Add(failure);
+      var note=T(data.Phase=="dictionary-download"?"可以重试下载，或使用安装包内的词库继续。":"跳过后基本输入功能不受影响。",12,"muted",false);note.Margin=new Thickness(0,8,0,0);content.Children.Add(note);var actions=new StackPanel {Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right,Margin=new Thickness(0,22,0,0)};content.Children.Add(actions);
       skipButton=Button("跳过",84,"secondary",delegate{Send("skip");});actions.Children.Add(skipButton);primary=Button("重试",84,"primary",delegate{Send("retry");});primary.Margin=new Thickness(8,0,0,0);actions.Children.Add(primary);
       var card=new Border {Width=470,Background=B("surface"),CornerRadius=new CornerRadius(22),Padding=new Thickness(24),VerticalAlignment=VerticalAlignment.Center,HorizontalAlignment=HorizontalAlignment.Center,Child=content};overlay.Children.Add(card);var scale=new ScaleTransform(1,1);card.RenderTransform=scale;card.RenderTransformOrigin=new Point(.5,.5);
       if(InstallMotion.Enabled && String.IsNullOrWhiteSpace(captureDir)){card.BeginAnimation(OpacityProperty,InstallMotion.Number(0,1,InstallMotion.DialogMs,InstallMotion.Alert));scale.BeginAnimation(ScaleTransform.ScaleXProperty,InstallMotion.Number(1.2,1,InstallMotion.DialogMs,InstallMotion.Alert));scale.BeginAnimation(ScaleTransform.ScaleYProperty,InstallMotion.Number(1.2,1,InstallMotion.DialogMs,InstallMotion.Alert));}if(String.IsNullOrWhiteSpace(captureDir))primary.Focus();
@@ -293,7 +294,7 @@ namespace Mason.Install {
   public static class InstallerProgram {
     [STAThread]public static int Main(string[] args){
       if(args.Length==2 && args[0]=="--worker")return Worker(args[1]);
-      try{var app=new Application {ShutdownMode=ShutdownMode.OnMainWindowClose};app.Run(new InstallerWindow(args));return 0;}catch(Exception error){System.Windows.MessageBox.Show(error.Message,"麻绳输入法 · 安装");return 1;}
+      try{var app=new Application {ShutdownMode=ShutdownMode.OnMainWindowClose};app.Run(new InstallerWindow(args));return 0;}catch(Exception error){System.Windows.MessageBox.Show(error.Message,"Mason输入法 · 安装");return 1;}
     }
     private static int Worker(string runDir){
       try {runDir=InstallFiles.Full(runDir);var plan=InstallFiles.Json.Deserialize<InstallPlan>(File.ReadAllText(IOPath.Combine(runDir,"plan.json"),Encoding.UTF8));

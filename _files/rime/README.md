@@ -26,8 +26,8 @@
 
 默认方案是全拼，可以切换输入方案，也支持自然码双拼、小鹤双拼、微软双拼、搜狗双拼等双拼方案。
 
-- 符号 /fh 更多符号详见 <https://github.com/gaboolic/rime-frost/blob/master/symbols_v.yaml>
-- 带调韵母 /a /e /u 等
+- 符号 uufh 更多符号详见 <https://github.com/gaboolic/rime-frost/blob/master/symbols_v.yaml>
+- 带调韵母 uua uue uuu 等
 - 日期与时间 rq sj xq dt ts
 - 开启句中任意辅助码 ` 使用说明：[句中任意辅助码](/lua/aux_lookup_filter.lua)  拆分说明：[墨奇辅助码拆分说明](https://moqiyinxing.chunqiujinjing.com/index/mo-qi-yin-xing-shuo-ming/fu-zhu-ma-shuo-ming/mo-qi-ma-chai-fen-shuo-ming)
   ![alt text](others/img/input-liuxingyusamantianji.gif)

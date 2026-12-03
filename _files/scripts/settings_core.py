@@ -19,6 +19,7 @@ import winreg
 import fuzzy_settings
 import correction_settings
 import mason_paths
+import punctuation_settings
 import shuangpin_settings
 from update_state import atomic_text
 
@@ -65,6 +66,7 @@ DEFAULT_CONFIG = dict(scheme="mini_graphite_light", ui_theme="system", radius=10
 DEFAULT_CONFIG.update(fuzzy_settings.DEFAULTS)
 DEFAULT_CONFIG.update(correction_settings.DEFAULTS)
 DEFAULT_CONFIG.update(shuangpin_settings.DEFAULTS)
+DEFAULT_CONFIG.update(punctuation_settings.DEFAULTS)
 
 
 def get_rime_dir():
@@ -141,6 +143,7 @@ def load_config(rime_dir):
     input_text = fuzzy_path.read_text(encoding="utf-8-sig") if fuzzy_path.is_file() else ""
     cfg.update(fuzzy_settings.load(input_text))
     cfg.update(correction_settings.load_user(rime_dir, input_text))
+    cfg.update(punctuation_settings.load(input_text))
     path = Path(rime_dir) / "weasel.custom.yaml"
     try:
         text = path.read_text(encoding="utf-8-sig")
@@ -286,6 +289,7 @@ def config_edits(rime_dir, cfg):
     fuzzy_existing = shuangpin_settings.read(fuzzy_path)
     fuzzy_value = fuzzy_settings.build_yaml(fuzzy_existing, cfg)
     fuzzy_value = correction_settings.build_yaml(fuzzy_value, cfg)
+    fuzzy_value = punctuation_settings.build_yaml(fuzzy_value, cfg)
     portable_path = root / correction_settings.PORTABLE_NAME
     portable_before = correction_settings.load_portable(root)
     edits = shuangpin_settings.edits(root, cfg)

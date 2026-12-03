@@ -37,8 +37,8 @@ using Mason.Common;
 [assembly: AssemblyTitle("麻绳输入法 · 设置")]
 [assembly: AssemblyProduct("Mason")]
 [assembly: AssemblyDescription("麻绳输入法设置")]
-[assembly: AssemblyVersion("2.4.11.0")]
-[assembly: AssemblyFileVersion("2.4.11.0")]
+[assembly: AssemblyVersion("2.4.12.0")]
+[assembly: AssemblyFileVersion("2.4.12.0")]
 
 namespace Mason {
   // Data checked against FlClash v0.9.3 and its pinned prism_ui dependency.
@@ -426,7 +426,7 @@ namespace Mason {
   }
 
   public sealed class SettingsWindow : Window {
-    private const double CaptionHeight=32,CaptionButtonWidth=46,ResizeEdge=6,ActionAreaHeight=80,ListEdgePadding=8;
+    private const double CaptionHeight=32,CaptionButtonWidth=46,ResizeEdge=6,ActionAreaHeight=32,ListEdgePadding=8;
     private const double ListFadeExtent=80,TopFadeExtent=ListFadeExtent-CaptionHeight,FocusInset=TopFadeExtent+ListEdgePadding;
     private const double HeadingInset=FocusInset/2,SectionGap=19,SectionPadding=14,SectionActionGap=16,GuideRowGap=10;
     private const string DictionaryProject="https://github.com/gaboolic/rime-frost";
@@ -450,7 +450,7 @@ namespace Mason {
     private readonly string[] arguments;
     private Dictionary<string,object> cfg=new Dictionary<string,object>{{"scheme","mini_graphite_light"},{"ui_theme","system"},{"radius",10},{"fontsize",14},{"horizontal",false},{"custom_bg","#FFFFFF"},{"custom_fg","#1C2434"},{"custom_hl","#2563EB"}};
     private Grid root,frame,overlay,notice;
-    private StackPanel list,section,guideSection;
+    private StackPanel list,section;
     private ScrollViewer scroll;
     private SettingsScrollSurface scrollSurface;
     private readonly GradientStop fadeSolid=new GradientStop(),fadeClear=new GradientStop {Offset=1};
@@ -458,7 +458,9 @@ namespace Mason {
     private TextBlock status,noticeLabel;
     private readonly ScaleTransform noticeScale=new ScaleTransform();
     private readonly DispatcherTimer noticeTimer=new DispatcherTimer {Interval=TimeSpan.FromSeconds(3.2)};
-    private SettingsButton saveButton,resetButton,updateButton,dictionaryProgressButton,checkUpdatesButton,systemButton,lightButton,darkButton;
+    private readonly DispatcherTimer settingsApplyTimer=new DispatcherTimer {Interval=TimeSpan.FromMilliseconds(260)};
+    private readonly DispatcherTimer previewUpdateTimer=new DispatcherTimer {Interval=TimeSpan.FromMilliseconds(60)};
+    private SettingsButton resetButton,updateButton,dictionaryProgressButton,checkUpdatesButton,systemButton,lightButton,darkButton;
     private Grid dictionaryUpdateAction;
     private readonly Dictionary<string,Ellipse> updateBadges=new Dictionary<string,Ellipse>();
     private UpdateFlags updateFlags=new UpdateFlags();
@@ -492,10 +494,12 @@ namespace Mason {
     private readonly List<SettingsButton> shuangpinChoices=new List<SettingsButton>();
     private StackPanel shuangpinPanel;
     private readonly List<SettingsButton> fuzzyChoices=new List<SettingsButton>();
-    private SettingsSwitch correctionSwitch,learningSwitch,autonomousSwitch,cloudSwitch,emojiSwitch;
-    private string page="appearance",lastEditablePage="appearance",rimeDir="",weaselDir="";
+    private SettingsSwitch punctuationSwitch,correctionSwitch,learningSwitch,autonomousSwitch,cloudSwitch,emojiSwitch;
+    private string page="appearance",rimeDir="",weaselDir="";
     private string statusText="正在读取设置…";
     private bool ready=false;
+    private bool settingsApplyPending,settingsApplyRunning,previewDirty;
+    private long settingsRevision;
     private bool systemDark=ReadSystemDark();
     public bool Busy=false;
     private TaskCompletionSource<bool> modalResult;
@@ -516,15 +520,17 @@ namespace Mason {
       FontFamily=new FontFamily("Segoe UI, Microsoft YaHei UI");FontSize=14;UseLayoutRounding=true;
       TextOptions.SetTextRenderingMode(this,TextRenderingMode.Grayscale);
       TextOptions.SetTextFormattingMode(this,TextFormattingMode.Display);
+      settingsApplyTimer.Tick+=async delegate{settingsApplyTimer.Stop();await ApplyQueuedSettings();};
+      previewUpdateTimer.Tick+=delegate{previewUpdateTimer.Stop();if(previewDirty){previewDirty=false;DrawPreview();}};
       InitBrushes();UpdateFadeColors(false);BuildShell();
       SystemEvents.UserPreferenceChanged+=SystemPreferenceChanged;
       SourceInitialized+=delegate{SetNativeTheme();};
-      Closed+=delegate{SystemEvents.UserPreferenceChanged-=SystemPreferenceChanged;if(updatePoll!=null)updatePoll.Stop();noticeTimer.Stop();CancelScrollNavigation();};
+      Closed+=delegate{SystemEvents.UserPreferenceChanged-=SystemPreferenceChanged;if(updatePoll!=null)updatePoll.Stop();noticeTimer.Stop();settingsApplyTimer.Stop();previewUpdateTimer.Stop();CancelScrollNavigation();};
       Loaded+=async delegate {await Initialize();};
       Closing+=delegate(object sender,CancelEventArgs e){
-        if(!Busy)return;
+        if(!Busy && !settingsApplyPending && !settingsApplyRunning)return;
         e.Cancel=true;
-        if(dictionaryJob==null && !checkingUpdates)SetStatus("操作仍在进行，完成后可以关闭窗口。");
+        if(!settingsApplyPending && !settingsApplyRunning && dictionaryJob==null && !checkingUpdates)SetStatus("操作仍在进行，完成后可以关闭窗口。");
       };
       PreviewKeyDown+=async delegate(object sender,KeyEventArgs e){
         if(e.Key==Key.Escape && modalResult!=null){
@@ -534,7 +540,6 @@ namespace Mason {
           return;
         }
         if(modalResult!=null)return;
-        if(e.Key==Key.S && Keyboard.Modifiers==ModifierKeys.Control){e.Handled=true;await Save();}
       };
     }
     private string ThemeMode {get{return Convert.ToString(cfg["ui_theme"]);}}
@@ -664,7 +669,6 @@ namespace Mason {
         UpdateScrollFades();
         if(!locatingSection && !rebuildingContent)SyncSection();
       };
-      scroll.SizeChanged+=delegate{SizeGuideSection();};
       scroll.PreviewMouseWheel+=ScrollWheel;
       scroll.PreviewMouseLeftButtonDown+=delegate{InterruptScrollNavigation();};
       scroll.PreviewTouchDown+=delegate{InterruptScrollNavigation();};
@@ -672,21 +676,16 @@ namespace Mason {
         if(e.Key==Key.Up || e.Key==Key.Down || e.Key==Key.PageUp || e.Key==Key.PageDown || e.Key==Key.Home || e.Key==Key.End)InterruptScrollNavigation();
       };
       var scrollingArea=new Grid {ClipToBounds=true};main.Children.Add(scrollingArea);scrollingArea.Children.Add(scroll);
-      fadeTop=new Border {Height=TopFadeExtent,Background=FadeBrush(true),VerticalAlignment=VerticalAlignment.Top,Margin=new Thickness(0,0,10,0),IsHitTestVisible=false,Opacity=0};
-      fadeBottom=new Border {Height=ListFadeExtent,Background=FadeBrush(false),VerticalAlignment=VerticalAlignment.Bottom,Margin=new Thickness(0,0,10,0),IsHitTestVisible=false,Opacity=0};
+      fadeTop=new Border {Height=TopFadeExtent,Background=FadeBrush(true),HorizontalAlignment=HorizontalAlignment.Stretch,VerticalAlignment=VerticalAlignment.Top,Margin=new Thickness(0),IsHitTestVisible=false,Opacity=0};
+      fadeBottom=new Border {Height=ListFadeExtent,Background=FadeBrush(false),HorizontalAlignment=HorizontalAlignment.Stretch,VerticalAlignment=VerticalAlignment.Bottom,Margin=new Thickness(0),IsHitTestVisible=false,Opacity=0};
       scrollingArea.Children.Add(fadeTop);scrollingArea.Children.Add(fadeBottom);
-      list=new StackPanel {Margin=new Thickness(0,HeadingInset,0,ActionAreaHeight+ListEdgePadding)};
+      Panel.SetZIndex(fadeTop,1);Panel.SetZIndex(fadeBottom,1);
+      list=new StackPanel {Margin=new Thickness(0,HeadingInset,0,CaptionHeight+HeadingInset)};
       scrollSurface=new SettingsScrollSurface(list);
       scroll.Content=scrollSurface;
       footerRegion=new Grid {Height=ActionAreaHeight,VerticalAlignment=VerticalAlignment.Bottom};main.Children.Add(footerRegion);
-      var foot=new Grid {Margin=new Thickness(16,8,16,16),Background=Brushes.Transparent};footerRegion.Children.Add(foot);
-      foot.ColumnDefinitions.Add(new ColumnDefinition());foot.ColumnDefinitions.Add(new ColumnDefinition {Width=GridLength.Auto});
-      status=Text(statusText,12,"muted");status.Margin=new Thickness(0,0,20,0);status.HorizontalAlignment=HorizontalAlignment.Left;foot.Children.Add(status);
-      var actions=new StackPanel {Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right};Grid.SetColumn(actions,1);foot.Children.Add(actions);
-      resetButton=Btn("恢复默认",Reset,100,"text",null,false,48);resetButton.Margin=new Thickness(0,0,12,0);actions.Children.Add(resetButton);
-      resetButton.ToolTip="恢复外观默认设置";
-      saveButton=Btn("保存并应用",async delegate{await Save();},136,"primary",null,false,48);
-      saveButton.Effect=new DropShadowEffect {Color=Colors.Black,BlurRadius=5,Opacity=.13,ShadowDepth=2};actions.Children.Add(saveButton);
+      var foot=new Grid {Margin=new Thickness(16,0,16,0),Background=Brushes.Transparent};footerRegion.Children.Add(foot);
+      status=Text(statusText,12,"muted");status.HorizontalAlignment=HorizontalAlignment.Left;foot.Children.Add(status);
       overlay=new Grid {Visibility=Visibility.Collapsed};Grid.SetRow(overlay,1);root.Children.Add(overlay);
       KeyboardNavigation.SetTabNavigation(overlay,KeyboardNavigationMode.Cycle);
       KeyboardNavigation.SetControlTabNavigation(overlay,KeyboardNavigationMode.Cycle);
@@ -801,8 +800,7 @@ namespace Mason {
         list.Children.Clear();PruneButtons();headings.Clear();modes.Clear();inputMethodChoices.Clear();shuangpinChoices.Clear();fuzzyChoices.Clear();paletteChoices.Clear();
         StartSection(0);BuildAppearance();
         StartSection(1);BuildMaintenance();
-        StartSection(2);guideSection=section;BuildAbout();
-        SizeGuideSection();
+        StartSection(2);BuildAbout();
         if(checkingUpdates || dictionaryJob!=null)EnableDictionaryControls(false);
         RefreshUpdateIndicators();
         if(scroll.IsLoaded){
@@ -820,9 +818,6 @@ namespace Mason {
       heading.Margin=new Thickness(SectionPadding,0,0,14);
       headings.Add(SectionIds[index],heading);
       section.Children.Add(heading);
-    }
-    private void SizeGuideSection() {
-      if(guideSection!=null)guideSection.MinHeight=Math.Max(0,scroll.ActualHeight-HeadingInset-ActionAreaHeight-ListEdgePadding);
     }
     private double SectionOffset(FrameworkElement element) {
       return element.TranslatePoint(new Point(),list).Y;
@@ -843,10 +838,6 @@ namespace Mason {
     private void SelectSection(string target) {
       if(page==target)return;
       page=target;
-      if(page!="guide"){
-        lastEditablePage=page;
-        resetButton.ToolTip=page=="maintenance"?"恢复输入默认设置":"恢复外观默认设置";
-      }
       MoveNavPill(true);
     }
     private void SyncSection() {
@@ -1029,7 +1020,7 @@ namespace Mason {
       var controls=new Grid();controls.ColumnDefinitions.Add(new ColumnDefinition {Width=new GridLength(1,GridUnitType.Star)});controls.ColumnDefinitions.Add(new ColumnDefinition {Width=new GridLength(1,GridUnitType.Star)});
       var slider=new SettingsSlider(this,low,high,Convert.ToDouble(cfg[key]),name);controls.Children.Add(slider);
       var value=Text(Convert.ToString(cfg[key])+" "+unit,14,"text");value.Margin=new Thickness(16,0,0,0);value.HorizontalAlignment=HorizontalAlignment.Left;Grid.SetColumn(value,1);controls.Children.Add(value);content.Children.Add(controls);
-      slider.ValueChanged+=delegate{if(Busy)return;cfg[key]=(int)Math.Round(slider.Value);value.Text=Convert.ToString(cfg[key])+" "+unit;Changed();DrawPreview();};
+      slider.ValueChanged+=delegate{if(Busy)return;cfg[key]=(int)Math.Round(slider.Value);value.Text=Convert.ToString(cfg[key])+" "+unit;QueuePreviewUpdate();QueueSettingsApply(360);};
     }
     private void DrawPreview(bool animate=false){
       if(preview==null)return;preview.Children.Clear();double width=Math.Max(300,preview.ActualWidth);
@@ -1091,7 +1082,7 @@ namespace Mason {
           if(Busy || ShuangpinScheme==scheme)return;
           cfg["shuangpin_scheme"]=scheme;
           for(int i=0;i<ShuangpinOptions.Length;i++)shuangpinChoices[i].SetSelected(ShuangpinOptions[i][0]==scheme,Motion.SegmentMs,Motion.OutCubic);
-          Changed();
+          QueueSettingsApply();
         },ShuangpinScheme==scheme);
         choice.Width=112;choice.Margin=new Thickness(0,0,8,8);shuangpinChoices.Add(choice);schemes.Children.Add(choice);
       }
@@ -1101,7 +1092,7 @@ namespace Mason {
       cfg["shuangpin_enabled"]=shuangpin;
       for(int i=0;i<inputMethodChoices.Count;i++)inputMethodChoices[i].SetSelected(shuangpin==(i==1),Motion.SegmentMs,Motion.OutCubic);
       shuangpinPanel.Visibility=shuangpin?Visibility.Visible:Visibility.Collapsed;
-      Changed();
+      QueueSettingsApply();
     }
     private void BuildFuzzy(){
       var content=SectionCard(10);
@@ -1116,13 +1107,27 @@ namespace Mason {
           cfg[key]=!choice.Selected;
           choice.SetSelected(Fuzzy(key));
           cfg["fuzzy_enabled"]=fuzzyChoices.Any(pair=>pair.Selected);
-          Changed();
+          QueueSettingsApply();
         },112,"secondary",null,Fuzzy("fuzzy_enabled") && Fuzzy(key),40);
         choice.Margin=new Thickness(0,0,8,8);
         choice.IsEnabled=!Busy;
         fuzzyChoices.Add(choice);
         AutomationProperties.SetName(choice,"模糊音 "+option[1]);choices.Children.Add(choice);
       }
+    }
+    private void BuildPunctuationAdaptive(){
+      var content=SectionCard(10);
+      var row=new DockPanel {Margin=new Thickness(0,0,0,4)};
+      punctuationSwitch=new SettingsSwitch(this,Fuzzy("punctuation_adaptive"),"中英标点自适应");
+      DockPanel.SetDock(punctuationSwitch,Dock.Right);row.Children.Add(punctuationSwitch);
+      var title=Text("中英标点自适应",16,"text");title.FontWeight=FontWeights.SemiBold;title.VerticalAlignment=VerticalAlignment.Center;row.Children.Add(title);content.Children.Add(row);
+      content.Children.Add(Text("输入数字或英文后一秒内输入逗号、句号，自动变为英文逗号、句号",14,"muted"));
+      RoutedEventHandler changed=delegate{
+        if(Busy)return;
+        cfg["punctuation_adaptive"]=punctuationSwitch.IsChecked==true;
+        QueueSettingsApply();
+      };
+      punctuationSwitch.Checked+=changed;punctuationSwitch.Unchecked+=changed;
     }
     private void BuildCorrection(){
       var content=SectionCard(10);
@@ -1145,7 +1150,11 @@ namespace Mason {
       DockPanel.SetDock(learningSwitch,Dock.Right);learningRow.Children.Add(learningSwitch);
       var learningTitle=Text("柔性词频学习",16,"text");learningTitle.FontWeight=FontWeights.SemiBold;learningTitle.VerticalAlignment=VerticalAlignment.Center;learningRow.Children.Add(learningTitle);content.Children.Add(learningRow);
       AddLearningAction(content,"开启后根据输入频次权重修改排序，关闭则默认两次选择会自动置顶","柔性词频学习","selection");
-      RoutedEventHandler learningChanged=delegate{if(Busy)return;cfg["learning_flexible"]=learningSwitch.IsChecked==true;Changed();};
+      RoutedEventHandler learningChanged=delegate{
+         if(Busy)return;
+         cfg["learning_flexible"]=learningSwitch.IsChecked==true;
+         QueueSettingsApply();
+       };
       learningSwitch.Checked+=learningChanged;learningSwitch.Unchecked+=learningChanged;
       content.Children.Add(new Border {Height=1,Background=BrushOf("line"),Margin=new Thickness(0,18,0,14)});
       var autonomousRow=new DockPanel {Margin=new Thickness(0,0,0,4)};
@@ -1153,9 +1162,18 @@ namespace Mason {
       DockPanel.SetDock(autonomousSwitch,Dock.Right);autonomousRow.Children.Add(autonomousSwitch);
       var autonomousTitle=Text("键入自主学习",16,"text");autonomousTitle.FontWeight=FontWeights.SemiBold;autonomousTitle.VerticalAlignment=VerticalAlignment.Center;autonomousRow.Children.Add(autonomousTitle);content.Children.Add(autonomousRow);
       AddLearningAction(content,"退格改词后记住原拼音和最终上屏的中文，一次修改即可学习","键入自主学习","autonomous");
-      RoutedEventHandler autonomousChanged=delegate{if(Busy)return;cfg["learning_autonomous"]=autonomousSwitch.IsChecked==true;Changed();};
+      RoutedEventHandler autonomousChanged=delegate{
+         if(Busy)return;
+         cfg["learning_autonomous"]=autonomousSwitch.IsChecked==true;
+         QueueSettingsApply();
+       };
       autonomousSwitch.Checked+=autonomousChanged;autonomousSwitch.Unchecked+=autonomousChanged;
-      RoutedEventHandler changed=delegate{if(Busy)return;cfg["correction_enabled"]=correctionSwitch.IsChecked==true;example.Opacity=correctionSwitch.IsChecked==true?1:.55;Changed();};
+      RoutedEventHandler changed=delegate{
+         if(Busy)return;
+         cfg["correction_enabled"]=correctionSwitch.IsChecked==true;
+         example.Opacity=correctionSwitch.IsChecked==true?1:.55;
+         QueueSettingsApply();
+       };
       correctionSwitch.Checked+=changed;correctionSwitch.Unchecked+=changed;
     }
     private void BuildInputContent(){
@@ -1165,7 +1183,11 @@ namespace Mason {
       DockPanel.SetDock(cloudSwitch,Dock.Right);cloudRow.Children.Add(cloudSwitch);
       var cloudTitle=Text("云候选",16,"text");cloudTitle.FontWeight=FontWeights.SemiBold;cloudTitle.VerticalAlignment=VerticalAlignment.Center;cloudRow.Children.Add(cloudTitle);content.Children.Add(cloudRow);
       content.Children.Add(Text("自动补充云端词语，云候选右上角显示小云朵",14,"muted"));
-      RoutedEventHandler cloudChanged=delegate{if(Busy)return;cfg["cloud_enabled"]=cloudSwitch.IsChecked==true;Changed();};
+      RoutedEventHandler cloudChanged=delegate{
+         if(Busy)return;
+         cfg["cloud_enabled"]=cloudSwitch.IsChecked==true;
+         QueueSettingsApply();
+       };
       cloudSwitch.Checked+=cloudChanged;cloudSwitch.Unchecked+=cloudChanged;
       content.Children.Add(new Border {Height=1,Background=BrushOf("line"),Margin=new Thickness(0,18,0,14)});
       var emojiRow=new DockPanel {Margin=new Thickness(0,0,0,4)};
@@ -1173,11 +1195,15 @@ namespace Mason {
       DockPanel.SetDock(emojiSwitch,Dock.Right);emojiRow.Children.Add(emojiSwitch);
       var emojiTitle=Text("表情",16,"text");emojiTitle.FontWeight=FontWeights.SemiBold;emojiTitle.VerticalAlignment=VerticalAlignment.Center;emojiRow.Children.Add(emojiTitle);content.Children.Add(emojiRow);
       content.Children.Add(Text("输入词语时显示对应的表情候选，例如「笑哭」「开心」",14,"muted"));
-      RoutedEventHandler emojiChanged=delegate{if(Busy)return;cfg["emoji_enabled"]=emojiSwitch.IsChecked==true;Changed();};
+      RoutedEventHandler emojiChanged=delegate{
+         if(Busy)return;
+         cfg["emoji_enabled"]=emojiSwitch.IsChecked==true;
+         QueueSettingsApply();
+       };
       emojiSwitch.Checked+=emojiChanged;emojiSwitch.Unchecked+=emojiChanged;
     }
     private void BuildMaintenance(){
-      BuildInputMethod();BuildFuzzy();BuildCorrection();BuildInputContent();
+      BuildInputMethod();BuildPunctuationAdaptive();BuildFuzzy();BuildCorrection();BuildInputContent();
     }
     private void BuildDictionary(StackPanel content){
       var source=GitHubText("来源于白霜拼音项目",DictionaryProject,"打开白霜拼音的 GitHub 项目","白霜拼音");
@@ -1215,12 +1241,12 @@ namespace Mason {
       content.Children.Add(new Border {Height=1,Background=BrushOf("line"),Margin=new Thickness(0,18,0,16)});
       CardHeading(content,"快捷键");
       foreach(var item in new[]{
-        new[]{"/fh","常用符号：© ® ™"},
-        new[]{"/bq","表情符号：☻ ☺ ☹"},
-        new[]{"/jt","箭头：↑ ↓ ← →"},
-        new[]{"/sx","数学符号：± × ÷ ∞"},
-        new[]{"/szq","圈号数字：⓪ ① ② ③"},
-        new[]{"/pk","扑克牌：♠ ♥ ♣ ♦"},
+        new[]{"uufh","常用符号：© ® ™"},
+        new[]{"uubq","表情符号：☻ ☺ ☹"},
+        new[]{"uujt","箭头：↑ ↓ ← →"},
+        new[]{"uusx","数学符号：± × ÷ ∞"},
+        new[]{"uuszq","圈号数字：⓪ ① ② ③"},
+        new[]{"uupk","扑克牌：♠ ♥ ♣ ♦"},
         new[]{"xiaoku / kaixin","笑哭 / 开心的表情，需开启「表情」"},
         new[]{"dianzan","点赞表情，需开启「表情」"},
         new[]{"Win + .","打开 Windows 表情面板"},
@@ -1228,6 +1254,7 @@ namespace Mason {
         new[]{"uriyue / UUriyue","拆字查字：「日月」查「明」（双拼用大写 UU）"},
         new[]{"rq / sj / xq","日期 / 时间 / 星期（双拼用大写 RQ / SJ / XQ）"},
         new[]{"nl / NL","农历（全拼 / 双拼）"}})GuideRow(content,item[0],item[1]);
+      content.Children.Add(Text("双拼中若符号码与拼音码重合，请在双拼音节间加撇号分隔，例如“书房”输入 uu'fh。",12,"muted"));
       content.Children.Add(new Border {Height=1,Background=BrushOf("line"),Margin=new Thickness(0,0,0,16)});
       var product=ReadProjectInfo();
       CardHeading(content,"Mason "+Convert.ToString(product["version"]));
@@ -1236,7 +1263,10 @@ namespace Mason {
       content.Children.Add(Text("鸣谢",14,"text"));var projects=product["thanks"] as object[];string names=projects==null?"Rime / 小狼毫、librime、librime-lua、白霜拼音、雾凇拼音、librime-cloud、OpenCC、FlClash":String.Join("、",projects.Select(Convert.ToString));
       var thanks=Text(names,13,"muted");thanks.Margin=new Thickness(0,3,0,6);content.Children.Add(thanks);
       var licenses=Text("第三方组件保留各自的开源协议和版权说明。",12,"muted");licenses.Margin=new Thickness(0,0,0,18);content.Children.Add(licenses);
-      checkUpdatesButton=Btn("检查更新",async delegate{await CheckUpdates();},136,"primary",null,false,44);checkUpdatesButton.HorizontalAlignment=HorizontalAlignment.Left;checkUpdatesButton.IsEnabled=!Busy;content.Children.Add(BadgeButton(checkUpdatesButton,"check-updates"));
+      var updateActions=new StackPanel {Orientation=Orientation.Horizontal};
+      checkUpdatesButton=Btn("检查更新",async delegate{await CheckUpdates();},136,"primary",null,false,44);checkUpdatesButton.HorizontalAlignment=HorizontalAlignment.Left;checkUpdatesButton.IsEnabled=!Busy;updateActions.Children.Add(BadgeButton(checkUpdatesButton,"check-updates"));
+      resetButton=SectionAction("恢复默认设置",async delegate{await ResetSettings();});resetButton.Margin=new Thickness(12,0,0,0);resetButton.IsEnabled=!Busy;updateActions.Children.Add(resetButton);
+      content.Children.Add(updateActions);
     }
     private Dictionary<string,object> ReadProjectInfo(){
       string file=IOPath.Combine(AppDomain.CurrentDomain.BaseDirectory,"project-info.json");
@@ -1249,10 +1279,18 @@ namespace Mason {
       string message=Convert.ToString(data["message"]);
       ShowNotice(message);
       if(!Convert.ToBoolean(data["has_update"]))return;
-      var body=new StackPanel();body.Children.Add(Text(message,14,"text"));var hint=Text("下载完成后自动打开升级窗口，沿用当前安装位置。",13,"muted");hint.Margin=new Thickness(0,12,0,0);body.Children.Add(hint);
+      var body=new StackPanel();body.Children.Add(Text(message,14,"text"));
+      var notes=data.ContainsKey("release_notes")?data["release_notes"] as object[]:null;
+      if(notes!=null && notes.Length>0){
+        var heading=Text("更新内容",14,"text");heading.FontWeight=FontWeights.SemiBold;heading.Margin=new Thickness(0,14,0,5);body.Children.Add(heading);
+        foreach(object note in notes){var line=Text("• "+Convert.ToString(note),13,"text");line.VerticalAlignment=VerticalAlignment.Top;line.Margin=new Thickness(0,3,0,0);body.Children.Add(line);}
+      }
+      var hint=Text("下载完成后自动打开升级窗口，沿用当前安装位置。",13,"muted");hint.Margin=new Thickness(0,12,0,0);body.Children.Add(hint);
       if(await ShowModal("发现新版本",body,true,null,"立即更新","primary",112))await UpdateApplication(Convert.ToString(data["latest_version"]));
     }
     private async Task<Dictionary<string,object>> RunUpdateCheck(string action,string errorTitle){
+      await FlushQueuedSettings();
+      if(Busy)return null;
       Busy=checkingUpdates=true;
       EnableDictionaryControls(false);
       ShowNotice("正在检查更新",false);
@@ -1392,14 +1430,14 @@ namespace Mason {
       if(Busy || Convert.ToBoolean(cfg["horizontal"])==value)return;
       cfg["horizontal"]=value;
       for(int i=0;i<modes.Count;i++)modes[i].SetSelected(value==(i==1),Motion.SegmentMs,Motion.OutCubic);
-      Changed();DrawPreview(true);
+      DrawPreview(true);QueueSettingsApply();
     }
     private void SelectPalette(int i){
       string target=PaletteScheme(i);
       if(Busy || EffectiveScheme()==target)return;
       cfg["scheme"]=target;
       RefreshPaletteSelection();
-      Changed();DrawPreview(true);
+      DrawPreview(true);QueueSettingsApply();
     }
     private void Theme(string value){
       if(Busy || ThemeMode==value)return;
@@ -1410,7 +1448,7 @@ namespace Mason {
         cfg["scheme"]=PaletteScheme(i);
         break;
       }
-      ApplyTheme(true);Changed();
+      ApplyTheme(true);QueueSettingsApply();
     }
     private void ApplyTheme(bool animate){
       foreach(var pair in brushes){
@@ -1432,21 +1470,28 @@ namespace Mason {
       }
       SetNativeTheme();
     }
-    private void Changed(){SetStatus("");}
     private void Reset(){
       if(Busy)return;
-      if(lastEditablePage=="maintenance"){
-        cfg["shuangpin_enabled"]=false;cfg["shuangpin_scheme"]="natural";
-        cfg["fuzzy_enabled"]=false;cfg["correction_enabled"]=true;cfg["learning_flexible"]=false;
-        cfg["learning_autonomous"]=false;cfg["cloud_enabled"]=false;cfg["emoji_enabled"]=true;
-        foreach(var option in FuzzyOptions)cfg["fuzzy_"+option[0]]=false;
-      }else{
-        cfg["scheme"]="mini_graphite_"+(IsDark?"dark":"light");
-        cfg["radius"]=10;cfg["fontsize"]=14;cfg["horizontal"]=false;
-      }
-      Changed();BuildContent();
+      cfg=DefaultSettings();
+      systemDark=ReadSystemDark();
+      ApplyTheme(false);BuildContent();
     }
-    private void SetStatus(string message){statusText=message;status.Text=message;}
+    private Dictionary<string,object> DefaultSettings(){
+      var defaults=new Dictionary<string,object>{{"scheme","mini_graphite_light"},{"ui_theme","system"},{"radius",10},{"fontsize",14},{"horizontal",false},{"custom_bg","#FFFFFF"},{"custom_fg","#1C2434"},{"custom_hl","#2563EB"},
+        {"shuangpin_enabled",false},{"shuangpin_scheme","natural"},{"fuzzy_enabled",false},{"punctuation_adaptive",false},
+        {"correction_enabled",true},{"learning_flexible",false},{"learning_autonomous",false},{"cloud_enabled",false},{"emoji_enabled",true}};
+      foreach(var option in FuzzyOptions)defaults["fuzzy_"+option[0]]=false;
+      return defaults;
+    }
+    private async Task ResetSettings(){
+      if(Busy || modalResult!=null)return;
+      bool accepted=await Confirm("恢复默认设置","确定要重置所有设置吗？个人词库和学习记录会保留。");
+      if(!accepted)return;
+      Reset();
+      ShowNotice(Installed()?"正在恢复默认设置":"预览已恢复默认设置");
+      QueueSettingsApply(0);
+    }
+    private void SetStatus(string message){if(statusText==message)return;statusText=message;status.Text=message;}
     private async Task Initialize(){
       string failure=null;
       try{var result=await backend.Run("state",null,null);if(!Convert.ToBoolean(result["ok"]))throw new InvalidOperationException(Convert.ToString(result["message"]));LoadData((Dictionary<string,object>)result["data"],true);SetStatus(String.IsNullOrEmpty(weaselDir)?"尚未安装 · 可以预览外观":"");ready=true;}
@@ -1460,12 +1505,57 @@ namespace Mason {
     }
     private void LoadData(Dictionary<string,object> data,bool loadCfg){appDir=data.ContainsKey("app_dir")?Convert.ToString(data["app_dir"]):"";programDir=data.ContainsKey("program_dir")?Convert.ToString(data["program_dir"]):Convert.ToString(data["weasel_dir"]);logDir=data.ContainsKey("log_dir")?Convert.ToString(data["log_dir"]):"";backupDir=data.ContainsKey("backup_dir")?Convert.ToString(data["backup_dir"]):"";rimeDir=Convert.ToString(data["rime_dir"]);weaselDir=Convert.ToString(data["weasel_dir"]);if(loadCfg)cfg=(Dictionary<string,object>)data["cfg"];ApplyTheme(false);BuildContent();}
     private bool Installed(){return !String.IsNullOrEmpty(weaselDir) && Directory.Exists(rimeDir);}
-    private async Task<bool> RequireInstalled(){if(Busy)return false;if(Installed())return true;await Info("提示","请先运行 Mason.Install.exe 安装麻绳输入法。\n当前可预览和调整外观。");return false;}
-    private async Task Save(){
-      if(!await RequireInstalled())return;
-      HideNotice();
+    private async Task<bool> RequireInstalled(){
+      if(Busy)return false;
+      await FlushQueuedSettings();
+      if(Busy)return false;
+      if(Installed())return true;
+      await Info("提示","请先运行 Mason.Install.exe 安装麻绳输入法。\n当前可预览和调整外观。");return false;
+    }
+    private void QueueSettingsApply(int delayMilliseconds=260){
+      settingsRevision++;
+      if(!ready || qaFolder!=null)return;
+      if(!Installed()){SetStatus("尚未安装 · 当前设置仅用于预览");return;}
+      settingsApplyPending=true;
+      settingsApplyTimer.Stop();
+      settingsApplyTimer.Interval=TimeSpan.FromMilliseconds(Math.Max(0,delayMilliseconds));
+      settingsApplyTimer.Start();
+    }
+    private void QueuePreviewUpdate(){
+      previewDirty=true;
+      if(!previewUpdateTimer.IsEnabled)previewUpdateTimer.Start();
+    }
+    private async Task FlushQueuedSettings(){
+      while(settingsApplyPending || settingsApplyRunning){
+        if(settingsApplyPending && !settingsApplyRunning){
+          settingsApplyTimer.Stop();
+          await ApplyQueuedSettings();
+        } else await Task.Delay(30);
+      }
+    }
+    private async Task ApplyQueuedSettings(){
+      if(!settingsApplyPending)return;
+      if(!ready || qaFolder!=null){settingsApplyPending=false;return;}
+      if(Busy || settingsApplyRunning){
+        settingsApplyTimer.Stop();settingsApplyTimer.Interval=TimeSpan.FromMilliseconds(120);settingsApplyTimer.Start();return;
+      }
+      if(!Installed()){settingsApplyPending=false;SetStatus("尚未安装 · 当前设置仅用于预览");return;}
+      settingsApplyPending=false;settingsApplyRunning=true;
+      long revision=settingsRevision;
       var snapshot=new Dictionary<string,object>(cfg);
-      await RunJob("save",new Dictionary<string,object>{{"cfg",snapshot}},null,false);
+      Exception failure=null;
+      try{
+        var result=await backend.Run("save",new Dictionary<string,object>{{"cfg",snapshot}},null);
+        if(!Convert.ToBoolean(result["ok"]))throw new InvalidOperationException(Convert.ToString(result["message"]));
+        if(revision==settingsRevision && !settingsApplyPending)SetStatus("");
+      }catch(Exception error){
+        if(revision==settingsRevision && !settingsApplyPending){HideNotice();SetStatus("设置应用失败");failure=error;}
+        else settingsApplyPending=true;
+      }finally{
+        settingsApplyRunning=false;
+        if(settingsApplyPending && !settingsApplyTimer.IsEnabled){settingsApplyTimer.Interval=TimeSpan.FromMilliseconds(120);settingsApplyTimer.Start();}
+      }
+      if(failure!=null)await Info("设置未能应用",failure.Message);
     }
     private sealed class DictionaryUpdateJob {
       public EventWaitHandle CancelSignal;
@@ -1477,7 +1567,7 @@ namespace Mason {
     }
 
     private void EnableDictionaryControls(bool enabled) {
-      foreach(var control in new Control[]{saveButton,resetButton,updateButton,checkUpdatesButton,
+      foreach(var control in new Control[]{resetButton,updateButton,checkUpdatesButton,punctuationSwitch,
           correctionSwitch,learningSwitch,autonomousSwitch,cloudSwitch,emojiSwitch}) {
         if(control!=null)control.IsEnabled=enabled;
       }
@@ -1593,9 +1683,9 @@ namespace Mason {
         else ShowNotice("词库更新未完成 · "+message.Split('\n')[0]);
       }
     }
-    private async Task RunJob(string action,object payload,string pending,bool showDetails){
-      if(Busy)return;
-      if(!Installed()){await Info("提示","请先安装麻绳输入法。");return;}
+    private async Task<bool> RunJob(string action,object payload,string pending,bool showDetails){
+      if(Busy)return false;
+      if(!Installed()){await Info("提示","请先安装麻绳输入法。");return false;}
       Busy=true;SetStatus(pending??"");EnableDictionaryControls(false);
       Action<string> progress=null;
       if(pending!=null)progress=update=>Dispatcher.BeginInvoke(new Action(delegate{if(Busy)SetStatus(update);}));
@@ -1608,10 +1698,11 @@ namespace Mason {
         if(result.ContainsKey("data"))LoadData((Dictionary<string,object>)result["data"],false);
       }catch(Exception error){failure=error.Message;}
       finally{Busy=false;EnableDictionaryControls(true);}
-      if(failure!=null){SetStatus("操作未完成");await Info("提示",failure);return;}
+      if(failure!=null){HideNotice();SetStatus("操作未完成");await Info("提示",failure);return false;}
       SetStatus(showDetails?message.Replace("\n"," · "):"");
       if(showDetails)await Info("提示",message);
       else ShowNotice(message);
+      return true;
     }
     private void OpenLocation(string location){
       try{Process.Start(new ProcessStartInfo(location){UseShellExecute=true});}catch(Exception error){ShowInfo(error.Message);}
@@ -1641,7 +1732,7 @@ namespace Mason {
       for(int i=0;i<fields.Count;i++){int fieldIndex=i;var picks=new WrapPanel {Margin=new Thickness(0,0,0,10)};var caption=Text(labels[i],12,"muted");caption.Width=104;picks.Children.Add(caption);
         foreach(string color in new[]{"#FFFFFF","#333333","#252525","#2563EB","#7958D6","#258267"}){string chosen=color;var swatch=Btn(null,delegate{fields[fieldIndex].Text=chosen.Substring(1);},26,"text",null,false,26);swatch.Padding=new Thickness(0);swatch.Content=new Ellipse {Width=22,Height=22,Fill=new SolidColorBrush(Parse(color)),Stroke=BrushOf("line"),StrokeThickness=1};AutomationProperties.SetName(swatch,"选择颜色 "+color);picks.Children.Add(swatch);}content.Children.Add(picks);}
       bool accepted=await ShowModal("自定义配色",content,true,delegate{return fields.All(field=>CustomColorMemory.IsHex(field.Text));});
-      if(accepted){for(int i=0;i<keys.Length;i++)cfg[keys[i]]="#"+fields[i].Text.ToUpperInvariant();cfg["scheme"]="__custom__";RefreshPaletteSelection();Changed();DrawPreview(true);}
+      if(accepted){for(int i=0;i<keys.Length;i++)cfg[keys[i]]="#"+fields[i].Text.ToUpperInvariant();cfg["scheme"]="__custom__";RefreshPaletteSelection();DrawPreview(true);QueueSettingsApply();}
     }
     private void AddLearningAction(StackPanel content,string description,string title,string kind){
       var text=Text(description,14,"muted");

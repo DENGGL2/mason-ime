@@ -1,8 +1,8 @@
 {
   "product": "Mason",
   "chinese_name": "麻绳输入法",
-  "version": "2.4.11",
-  "build": "20261130",
+  "version": "2.4.12",
+  "build": "20261203",
   "license": "GPL-3.0",
   "github_url": "https://github.com/DENGGL2/mason-ime",
   "thanks": [

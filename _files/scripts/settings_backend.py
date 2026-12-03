@@ -43,6 +43,7 @@ def validate(cfg):
     core.fuzzy_settings.validate(value)
     core.correction_settings.validate(value)
     core.shuangpin_settings.validate(value)
+    core.punctuation_settings.validate(value)
     for key in ('custom_bg','custom_fg','custom_hl'):
         if not core.re.fullmatch(r'#[0-9a-fA-F]{6}',value[key]):
             raise ValueError('颜色格式应为 #RRGGBB。')

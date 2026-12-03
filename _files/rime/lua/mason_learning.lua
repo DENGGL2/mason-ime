@@ -36,6 +36,7 @@ end
 
 local function valid_code(code, schema)
   if type(code) ~= 'string' or #code < 1 or #code > 128 then return false end
+  if code:match('^uu[%w]+$') then return false end -- Unseparated uu codes are reserved for symbols.
   if schema == 'mason_sp_mspy' or schema == 'mason_sp_st' then return code:match("^[a-z][a-z;']*$") end
   if schema and schema:match('^mason_sp_') then return code:match("^[a-z][a-z']*$") end
   return code:match("^[a-uw-z][a-z']*$")

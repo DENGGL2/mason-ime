@@ -1,4 +1,5 @@
--- Preserve literal u on Enter; remove colour metadata from Shift+Enter pinyin.
+-- Preserve literal u on Enter, leave uu symbol codes to the symbol translator,
+-- and remove colour metadata from Shift+Enter pinyin.
 local M = {}
 local learning = require('mason_learning')
 local marker = utf8.char(0x2063)
@@ -15,6 +16,7 @@ function M.func(key, env)
   local prefix, input = env.radical_prefix, context.input
   if not key:shift() and (prefix == 'u' or prefix == 'UU')
       and not context:get_option('ascii_mode') and input:sub(1, #prefix) == prefix
+      and input:sub(1, 2) ~= 'uu'
       and input:sub(#prefix + 1):match('^[a-z]*$') then
     env.engine:commit_text(input)
     context:clear()
