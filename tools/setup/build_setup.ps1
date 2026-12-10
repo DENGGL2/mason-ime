@@ -44,8 +44,18 @@ $taskFramework=Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319'
 if(-not(Test-Path -LiteralPath (Join-Path $taskFramework 'csc.exe'))){$taskFramework=Join-Path $env:WINDIR 'Microsoft.NET\Framework\v4.0.30319'}
 $taskBootstrap=Join-Path $taskBuild 'Mason.SetupBootstrap.exe'
 $taskSource=Join-Path $PSScriptRoot 'MasonSetupBootstrap.cs'
+$taskVersionSource=Join-Path $taskBuild 'SetupVersion.cs'
+$taskVersion=[string]$taskManifest.Version
+$taskAssemblyVersion=$taskVersion+'.0'
+@(
+    'using System.Reflection;'
+    '[assembly: AssemblyProduct("Mason")]'
+    ('[assembly: AssemblyVersion("'+$taskAssemblyVersion+'")]')
+    ('[assembly: AssemblyFileVersion("'+$taskAssemblyVersion+'")]')
+    ('[assembly: AssemblyInformationalVersion("'+$taskVersion+'")]')
+) | Set-Content -LiteralPath $taskVersionSource -Encoding ASCII
 $taskManifest=Join-Path $PSScriptRoot 'MasonSetupBootstrap.manifest'
-$taskArgs=@('/nologo','/target:winexe','/optimize+','/codepage:65001',('/out:'+$taskBootstrap),('/win32icon:'+$taskIcon),('/win32manifest:'+$taskManifest),('/resource:'+$taskStagedZip+',Mason.Setup.PackageZip'),('/resource:'+$taskInfo+',Mason.Setup.Info'),'/r:System.dll','/r:System.Core.dll','/r:System.Drawing.dll','/r:System.Windows.Forms.dll','/r:System.IO.Compression.dll','/r:System.IO.Compression.FileSystem.dll',$taskSource)
+$taskArgs=@('/nologo','/target:winexe','/optimize+','/codepage:65001',('/out:'+$taskBootstrap),('/win32icon:'+$taskIcon),('/win32manifest:'+$taskManifest),('/resource:'+$taskStagedZip+',Mason.Setup.PackageZip'),('/resource:'+$taskInfo+',Mason.Setup.Info'),'/r:System.dll','/r:System.Core.dll','/r:System.Drawing.dll','/r:System.Windows.Forms.dll','/r:System.IO.Compression.dll','/r:System.IO.Compression.FileSystem.dll',$taskSource,$taskVersionSource)
 & (Join-Path $taskFramework 'csc.exe') @taskArgs
 if($LASTEXITCODE -ne 0){throw '安装启动器编译失败。'}
 Copy-Item -LiteralPath $taskBootstrap -Destination $taskOutput

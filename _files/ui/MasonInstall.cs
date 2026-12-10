@@ -28,8 +28,8 @@ using IOPath=System.IO.Path;
 [assembly: AssemblyTitle("Mason输入法 · 安装")]
 [assembly: AssemblyProduct("Mason")]
 [assembly: AssemblyDescription("Mason输入法安装与更新")]
-[assembly: AssemblyVersion("2.4.12.0")]
-[assembly: AssemblyFileVersion("2.4.12.0")]
+[assembly: AssemblyVersion("2.5.0.0")]
+[assembly: AssemblyFileVersion("2.5.0.0")]
 
 namespace Mason.Install {
   // The same parameters used by Mason.Settings, checked against FlClash v0.9.3.
@@ -160,7 +160,7 @@ namespace Mason.Install {
     private InstallButton Button(string text,double width,string kind,Action action){return new InstallButton(this,text,width,48,kind,action);}
     private void BuildShell(){
       shell=new Grid {Background=B("bg")};Content=shell;contentFrame=new Grid();shell.Children.Add(contentFrame);contentFrame.RowDefinitions.Add(new RowDefinition {Height=new GridLength(66)});contentFrame.RowDefinitions.Add(new RowDefinition());contentFrame.RowDefinitions.Add(new RowDefinition {Height=new GridLength(86)});
-      var top=new Grid {Margin=new Thickness(24,14,24,10)};contentFrame.Children.Add(top);var name=T("Mason",19,"text",true);name.HorizontalAlignment=HorizontalAlignment.Left;top.Children.Add(name);var version=T(InstallFiles.ProductVersion,12,"muted",false);version.HorizontalAlignment=HorizontalAlignment.Right;top.Children.Add(version);
+      var top=new Grid {Margin=new Thickness(24,14,24,10)};contentFrame.Children.Add(top);var name=T("Mason",19,"text",true);name.HorizontalAlignment=HorizontalAlignment.Left;top.Children.Add(name);var version=T(InstallFiles.DisplayVersion,12,"muted",false);version.HorizontalAlignment=HorizontalAlignment.Right;top.Children.Add(version);
       themes=new StackPanel();
       body=new Grid {Margin=new Thickness(24,6,24,0)};Grid.SetRow(body,1);contentFrame.Children.Add(body);
       footer=new Grid {Margin=new Thickness(24,16,24,22)};Grid.SetRow(footer,2);contentFrame.Children.Add(footer);
@@ -235,7 +235,7 @@ namespace Mason.Install {
     public void ShowResult(InstallResult value){
       busy=false;result=value;view="result";Height=340;HideAttention();ClearBody();if(poll!=null)poll.Stop();watch.Stop();var column=Column();body.Children.Add(column);
       heading=T(value.Ok?"安装完成":value.Canceled?"安装已取消":"安装未完成",26,"text",true);column.Children.Add(heading);var message=T(value.Ok?(Plan.Mode=="Hant"?"繁体中文":"简体中文")+" · "+((value.Skipped??new string[0]).Contains("interface")?"词库已应用":"词库与界面已应用"):value.Message,14,value.Ok?"muted":"error",false);description=message;message.Margin=new Thickness(0,10,0,20);if(!value.Ok)column.Children.Add(message);
-      var details=Column();if(value.Ok){details.Children.Add(T("Mason "+InstallFiles.ProductVersion,16,"text",true));var time=T(value.CompletedAt+" 安装完成",13,"muted",false);time.Margin=new Thickness(0,6,0,0);details.Children.Add(time);if(!String.IsNullOrWhiteSpace(value.DictionaryStatus)){var words=T(value.DictionaryStatus,13,"muted",false);words.Margin=new Thickness(0,6,0,0);details.Children.Add(words);}}
+      var details=Column();if(value.Ok){details.Children.Add(T("Mason "+InstallFiles.DisplayVersion,16,"text",true));var time=T(value.CompletedAt+" 安装完成",13,"muted",false);time.Margin=new Thickness(0,6,0,0);details.Children.Add(time);if(!String.IsNullOrWhiteSpace(value.DictionaryStatus)){var words=T(value.DictionaryStatus,13,"muted",false);words.Margin=new Thickness(0,6,0,0);details.Children.Add(words);}}
       foreach(var path in new[]{new[]{"安装位置",value.AppDir},new[]{"词库位置",value.UserDir},new[]{"备份位置",value.BackupDir}}){if(String.IsNullOrWhiteSpace(path[1]))continue;var label=T(path[0],12,"muted",false);label.Margin=new Thickness(0,16,0,4);details.Children.Add(label);details.Children.Add(T(path[1],13,"text",false));}
       if(value.Skipped!=null && value.Skipped.Length>0){var omitted=T("已跳过："+String.Join("、",value.Skipped.Select(PhaseLabel)),13,"muted",false);omitted.Margin=new Thickness(0,18,0,0);column.Children.Add(omitted);}
       footer.Children.Clear();secondary=Button(value.Ok?"完成":"关闭",88,"secondary",Close);var actions=FooterActions();actions.Children.Add(secondary);

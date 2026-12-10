@@ -9,8 +9,8 @@ using Mason.Common;
 
 [assembly: AssemblyTitle("麻绳输入法 · 服务启动器")]
 [assembly: AssemblyProduct("Mason")]
-[assembly: AssemblyVersion("2.4.12.0")]
-[assembly: AssemblyFileVersion("2.4.12.0")]
+[assembly: AssemblyVersion("2.5.0.0")]
+[assembly: AssemblyFileVersion("2.5.0.0")]
 
 namespace Mason.Service {
   public static class Program {
@@ -30,15 +30,20 @@ namespace Mason.Service {
     public static int Main(string[] args){try{
       string engine=AppDomain.CurrentDomain.BaseDirectory;
       var config=new JavaScriptSerializer().Deserialize<Dictionary<string,object>>(File.ReadAllText(Path.Combine(engine,"mason-runtime.json"),Encoding.UTF8));
-      string tray=MasonPaths.RuntimeFile(Convert.ToString(config["app_dir"]),"ui","Mason.Tray.exe");
-      string settings=MasonPaths.RuntimeFile(Convert.ToString(config["app_dir"]),"ui","Mason.Settings.exe");
+      string app=Convert.ToString(config["app_dir"]), user=MasonPaths.UserData(app);
+      string tray=MasonPaths.RuntimeFile(app,"ui","Mason.Tray.exe");
+      string settings=MasonPaths.RuntimeFile(app,"ui","Mason.Settings.exe");
       bool quitting=args.Length==1 && String.Equals(args[0],"/quit",StringComparison.OrdinalIgnoreCase);
+      if(quitting)try{VoiceOptions.Stop(user);}catch{}
+      if(quitting)try{MobileReceiver.Stop(app,user);}catch{}
       if(quitting && File.Exists(settings)){using(var control=Process.Start(new ProcessStartInfo(settings,"--stop-background-updates"){UseShellExecute=false,CreateNoWindow=true,WindowStyle=ProcessWindowStyle.Hidden})){control.WaitForExit(3000);}}
       if(args.Length==1 && String.Equals(args[0],"/quit",StringComparison.OrdinalIgnoreCase) && File.Exists(tray)){
         using(var control=Process.Start(new ProcessStartInfo(tray,"--stop "+Quote(engine)){UseShellExecute=false,CreateNoWindow=true,WindowStyle=ProcessWindowStyle.Hidden})){control.WaitForExit(3000);}
       }
       var native=Process.Start(StartInfo(engine,args));
       if(args.Length==1 && String.Equals(args[0],"/quit",StringComparison.OrdinalIgnoreCase)){using(native){return native.WaitForExit(15000)?native.ExitCode:1;}}
+      if(VoiceOptions.Read(user).Enabled)try{if(!VoiceOptions.IsRunning(user))VoiceOptions.Start(app);}catch{}
+      try{MobileReceiver.Start(app,user);}catch{}
       if(File.Exists(settings))Process.Start(new ProcessStartInfo(settings,"--background-updates --engine "+Quote(engine)){UseShellExecute=false,CreateNoWindow=true,WindowStyle=ProcessWindowStyle.Hidden});
       return 0;
     }catch{return 1;}}

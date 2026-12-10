@@ -11,11 +11,22 @@ import subprocess
 parser = argparse.ArgumentParser(description="Build Mason's runtime-only installation package.")
 parser.add_argument("--output-dir", required=True)
 parser.add_argument("--no-build", action="store_true")
+parser.add_argument("--voice-model-dir", type=Path, help="Optional prepared Windows x64 offline speech bundle.")
 args = parser.parse_args()
 development = Path(__file__).resolve().parents[2]
 stage = Path(args.output_dir).resolve()
 if stage.exists():
     raise RuntimeError("Output directory already exists; preserve it and choose a new path.")
+voice_model_names = (
+    "sherpa-onnx-c-api.dll", "onnxruntime.dll", "onnxruntime_providers_shared.dll",
+    "encoder.int8.onnx", "decoder.onnx", "joiner.int8.onnx", "tokens.txt",
+    "sherpa-onnx-LICENSE.txt", "onnxruntime-LICENSE.txt", "onnxruntime-ThirdPartyNotices.txt",
+    "zipformer-model-README.md",
+)
+if args.voice_model_dir:
+    missing = [name for name in voice_model_names if not (args.voice_model_dir / name).is_file()]
+    if missing:
+        raise RuntimeError(f"Incomplete offline speech bundle: {', '.join(missing)}")
 version = json.loads((development / "_files/ui/project-info.json").read_text(encoding="utf-8-sig"))["version"]
 if not args.no_build:
     powershell = Path(os.environ["WINDIR"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
@@ -23,7 +34,7 @@ if not args.no_build:
                     "-File", str(development / "_files/scripts/build_native_text.ps1"),
                     "-PackageDir", str(development), "-BuildDir", str(development / "build/native-text")],
                    creationflags=subprocess.CREATE_NO_WINDOW, check=True)
-    for script in ("build_settings.ps1", "build_installer.ps1"):
+    for script in ("build_voice.ps1", "build_mobile.ps1", "build_settings.ps1", "build_installer.ps1"):
         subprocess.run([str(powershell), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
                         "-File", str(development / "_files/scripts" / script)],
                        creationflags=subprocess.CREATE_NO_WINDOW, check=True)
@@ -31,6 +42,8 @@ assert not stage.exists(), "Preserve any existing runtime package; do not overwr
 ui_names = {
     "Mason.Settings.exe", "Mason.Settings.exe.config", "Mason.Deployer.exe", "Mason.Deployer.exe.config",
     "Mason.Server.exe", "Mason.Server.exe.config", "Mason.Compatibility.exe", "Mason.InputSetup.exe",
+    "Mason.Voice.exe", "Mason.Voice.exe.config", "NAudio.Core.dll", "NAudio.WinMM.dll", "NAudio-LICENSE.txt",
+    "Mason.Mobile.exe", "QRCoder.dll", "QRCoder-LICENSE.txt",
     "Mason.NativeTools.dll", "Mason.ico", "default-appearance.yaml", "project-info.json"
 }
 script_names = {
@@ -68,7 +81,11 @@ def include(relative):
 
 
 def sha(path):
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    digest = hashlib.sha256()
+    with path.open("rb") as source:
+        for chunk in iter(lambda: source.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 for path in sorted(development.rglob("*")):
@@ -82,6 +99,13 @@ for path in sorted(development.rglob("*")):
         kept.append(dict(Path=relative.as_posix(), Sha256=sha(target), Bytes=target.stat().st_size))
     elif relative.as_posix() != "_files/install-manifest.json":
         excluded.append(dict(path=relative.as_posix(), bytes=path.stat().st_size))
+if args.voice_model_dir:
+    voice_target = stage / "_files/ui/voice-model"
+    voice_target.mkdir(parents=True)
+    for name in voice_model_names:
+        target = voice_target / name
+        shutil.copy2(args.voice_model_dir / name, target)
+        kept.append(dict(Path=target.relative_to(stage).as_posix(), Sha256=sha(target), Bytes=target.stat().st_size))
 assert root_names <= {item["Path"] for item in kept}
 assert all((stage / "_files/scripts" / name).is_file() for name in script_names)
 assert all((stage / "_files/ui" / name).is_file() for name in ui_names)

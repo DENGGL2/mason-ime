@@ -37,8 +37,8 @@ using Mason.Common;
 [assembly: AssemblyTitle("麻绳输入法 · 设置")]
 [assembly: AssemblyProduct("Mason")]
 [assembly: AssemblyDescription("麻绳输入法设置")]
-[assembly: AssemblyVersion("2.4.12.0")]
-[assembly: AssemblyFileVersion("2.4.12.0")]
+[assembly: AssemblyVersion("2.5.0.0")]
+[assembly: AssemblyFileVersion("2.5.0.0")]
 
 namespace Mason {
   // Data checked against FlClash v0.9.3 and its pinned prism_ui dependency.
@@ -425,7 +425,7 @@ namespace Mason {
     }
   }
 
-  public sealed class SettingsWindow : Window {
+  public sealed partial class SettingsWindow : Window {
     private const double CaptionHeight=32,CaptionButtonWidth=46,ResizeEdge=6,ActionAreaHeight=32,ListEdgePadding=8;
     private const double ListFadeExtent=80,TopFadeExtent=ListFadeExtent-CaptionHeight,FocusInset=TopFadeExtent+ListEdgePadding;
     private const double HeadingInset=FocusInset/2,SectionGap=19,SectionPadding=14,SectionActionGap=16,GuideRowGap=10;
@@ -460,7 +460,7 @@ namespace Mason {
     private readonly DispatcherTimer noticeTimer=new DispatcherTimer {Interval=TimeSpan.FromSeconds(3.2)};
     private readonly DispatcherTimer settingsApplyTimer=new DispatcherTimer {Interval=TimeSpan.FromMilliseconds(260)};
     private readonly DispatcherTimer previewUpdateTimer=new DispatcherTimer {Interval=TimeSpan.FromMilliseconds(60)};
-    private SettingsButton resetButton,updateButton,dictionaryProgressButton,checkUpdatesButton,systemButton,lightButton,darkButton;
+    private SettingsButton resetButton,versionNotesButton,updateButton,dictionaryProgressButton,checkUpdatesButton,systemButton,lightButton,darkButton;
     private Grid dictionaryUpdateAction;
     private readonly Dictionary<string,Ellipse> updateBadges=new Dictionary<string,Ellipse>();
     private UpdateFlags updateFlags=new UpdateFlags();
@@ -552,10 +552,11 @@ namespace Mason {
       values["switchTrack"]=IsDark?"#3A3A3A":"#E1E1E1";values["switchOutline"]=IsDark?"#A0A0A0":"#797979";
       values["correction"]=IsDark?"#F07E86":"#D94B54";
       values["sliderTrack"]=IsDark?"#202020":"#D6D6D6";
+      values["voiceMic"]=IsDark?values["text"]:"#272636";values["voicePhone"]=IsDark?values["text"]:"#333333";
       return Parse(values[key]);
     }
     public static Color Parse(string color){return (Color)ColorConverter.ConvertFromString(color);}
-    private void InitBrushes(){foreach(string key in new[]{"bg","rail","surface","soft","text","muted","line","outline","primary","onPrimary","selected","track","dialog","switchTrack","switchOutline","correction","sliderTrack","navIcon"})brushes[key]=new SolidColorBrush(ColorOf(key));}
+    private void InitBrushes(){foreach(string key in new[]{"bg","rail","surface","soft","text","muted","line","outline","primary","onPrimary","selected","track","dialog","switchTrack","switchOutline","correction","sliderTrack","navIcon","voiceMic","voicePhone"})brushes[key]=new SolidColorBrush(ColorOf(key));}
     public SolidColorBrush BrushOf(string key){return brushes[key];}
     public TextBlock Text(string value,double size,string color) {return new TextBlock {Text=value,FontSize=size,Foreground=BrushOf(color),VerticalAlignment=VerticalAlignment.Center,TextWrapping=TextWrapping.Wrap};}
     public TextBlock Glyph(string key,double size,Brush color,Thickness margin){return new TextBlock {Text=icons[key],FontFamily=new FontFamily("Segoe MDL2 Assets"),FontSize=size,Foreground=color,Margin=margin,VerticalAlignment=VerticalAlignment.Center,HorizontalAlignment=HorizontalAlignment.Center};}
@@ -721,22 +722,9 @@ namespace Mason {
     private void ShowNotice(string message,bool autoDismiss=true){
       noticeTimer.Stop();
       noticeLabel.Text=message;
-      notice.BeginAnimation(OpacityProperty,null);
-      noticeScale.BeginAnimation(ScaleTransform.ScaleXProperty,null);
-      noticeScale.BeginAnimation(ScaleTransform.ScaleYProperty,null);
+      NoticeMotion.Reset(notice,noticeScale);
       notice.Visibility=Visibility.Visible;
-      if(Motion.Enabled){
-        // Match the candidate window's 200 ms entrance and cubic ease-out.
-        TimeSpan peak=TimeSpan.FromMilliseconds(200.0*160/300);
-        var ease=new System.Windows.Media.Animation.CubicEase {EasingMode=EasingMode.EaseOut};
-        notice.BeginAnimation(OpacityProperty,new DoubleAnimation(.4,1,peak) {EasingFunction=ease,FillBehavior=FillBehavior.Stop});
-        var scale=new DoubleAnimationUsingKeyFrames {FillBehavior=FillBehavior.Stop};
-        scale.KeyFrames.Add(new DiscreteDoubleKeyFrame(.9,KeyTime.FromTimeSpan(TimeSpan.Zero)));
-        scale.KeyFrames.Add(new EasingDoubleKeyFrame(1.1,KeyTime.FromTimeSpan(peak),ease));
-        scale.KeyFrames.Add(new EasingDoubleKeyFrame(1,KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(200)),ease));
-        noticeScale.BeginAnimation(ScaleTransform.ScaleXProperty,scale);
-        noticeScale.BeginAnimation(ScaleTransform.ScaleYProperty,scale);
-      }
+      if(Motion.Enabled)NoticeMotion.Enter(notice,noticeScale);
       var peer=UIElementAutomationPeer.CreatePeerForElement(noticeLabel);
       if(peer!=null)peer.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
       if(autoDismiss)noticeTimer.Start();
@@ -1203,7 +1191,7 @@ namespace Mason {
       emojiSwitch.Checked+=emojiChanged;emojiSwitch.Unchecked+=emojiChanged;
     }
     private void BuildMaintenance(){
-      BuildInputMethod();BuildPunctuationAdaptive();BuildFuzzy();BuildCorrection();BuildInputContent();
+      BuildInputMethod();BuildFuzzy();BuildVoice();BuildPunctuationAdaptive();BuildCorrection();BuildInputContent();
     }
     private void BuildDictionary(StackPanel content){
       var source=GitHubText("来源于白霜拼音项目",DictionaryProject,"打开白霜拼音的 GitHub 项目","白霜拼音");
@@ -1240,6 +1228,8 @@ namespace Mason {
       BuildDictionary(content);
       content.Children.Add(new Border {Height=1,Background=BrushOf("line"),Margin=new Thickness(0,18,0,16)});
       CardHeading(content,"快捷键");
+      var shuangpinHint=Text("双拼中若符号码与拼音码重合，请在双拼音节间加撇号分隔，例如“书房”输入 uu'fh。",14,"muted");
+      shuangpinHint.Margin=new Thickness(0,0,0,GuideRowGap);content.Children.Add(shuangpinHint);
       foreach(var item in new[]{
         new[]{"uufh","常用符号：© ® ™"},
         new[]{"uubq","表情符号：☻ ☺ ☹"},
@@ -1254,19 +1244,29 @@ namespace Mason {
         new[]{"uriyue / UUriyue","拆字查字：「日月」查「明」（双拼用大写 UU）"},
         new[]{"rq / sj / xq","日期 / 时间 / 星期（双拼用大写 RQ / SJ / XQ）"},
         new[]{"nl / NL","农历（全拼 / 双拼）"}})GuideRow(content,item[0],item[1]);
-      content.Children.Add(Text("双拼中若符号码与拼音码重合，请在双拼音节间加撇号分隔，例如“书房”输入 uu'fh。",12,"muted"));
       content.Children.Add(new Border {Height=1,Background=BrushOf("line"),Margin=new Thickness(0,0,0,16)});
       var product=ReadProjectInfo();
-      CardHeading(content,"Mason "+Convert.ToString(product["version"]));
+      object displayVersion;
+      string version=Convert.ToString(product.TryGetValue("display_version",out displayVersion)?displayVersion:product["version"]);
+      CardHeading(content,"Mason "+version);
       GuideRow(content,"开源协议",Convert.ToString(product["license"]));
       string github=Convert.ToString(product["github_url"]);GuideRow(content,"GitHub 地址",GitHubText(github,github,"打开 Mason 的 GitHub 项目"));
-      content.Children.Add(Text("鸣谢",14,"text"));var projects=product["thanks"] as object[];string names=projects==null?"Rime / 小狼毫、librime、librime-lua、白霜拼音、雾凇拼音、librime-cloud、OpenCC、FlClash":String.Join("、",projects.Select(Convert.ToString));
+      content.Children.Add(Text("鸣谢",14,"text"));var projects=product["thanks"] as System.Collections.IList;string names=projects==null?"Rime / 小狼毫、librime、librime-lua、白霜拼音、雾凇拼音、librime-cloud、OpenCC、FlClash":String.Join("、",projects.Cast<object>().Select(Convert.ToString));
       var thanks=Text(names,13,"muted");thanks.Margin=new Thickness(0,3,0,6);content.Children.Add(thanks);
       var licenses=Text("第三方组件保留各自的开源协议和版权说明。",12,"muted");licenses.Margin=new Thickness(0,0,0,18);content.Children.Add(licenses);
       var updateActions=new StackPanel {Orientation=Orientation.Horizontal};
       checkUpdatesButton=Btn("检查更新",async delegate{await CheckUpdates();},136,"primary",null,false,44);checkUpdatesButton.HorizontalAlignment=HorizontalAlignment.Left;checkUpdatesButton.IsEnabled=!Busy;updateActions.Children.Add(BadgeButton(checkUpdatesButton,"check-updates"));
+      versionNotesButton=SectionAction("更新内容",async delegate{await ShowVersionNotes(product,version);});versionNotesButton.Margin=new Thickness(12,0,0,0);versionNotesButton.IsEnabled=!Busy;updateActions.Children.Add(versionNotesButton);
       resetButton=SectionAction("恢复默认设置",async delegate{await ResetSettings();});resetButton.Margin=new Thickness(12,0,0,0);resetButton.IsEnabled=!Busy;updateActions.Children.Add(resetButton);
       content.Children.Add(updateActions);
+    }
+    private async Task ShowVersionNotes(Dictionary<string,object> product,string version){
+      if(modalResult!=null)return;
+      var body=new StackPanel();
+      var notes=product.ContainsKey("release_notes")?product["release_notes"] as System.Collections.IList:null;
+      if(notes==null || notes.Count==0)body.Children.Add(Text("暂无更新内容。",14,"muted"));
+      else foreach(object note in notes){var line=Text("• "+Convert.ToString(note),14,"text");line.VerticalAlignment=VerticalAlignment.Top;line.Margin=new Thickness(0,0,0,8);body.Children.Add(line);}
+      await ShowModal("Mason "+version+" 更新内容",body,false,null,"关闭","text",64);
     }
     private Dictionary<string,object> ReadProjectInfo(){
       string file=IOPath.Combine(AppDomain.CurrentDomain.BaseDirectory,"project-info.json");
@@ -1280,8 +1280,8 @@ namespace Mason {
       ShowNotice(message);
       if(!Convert.ToBoolean(data["has_update"]))return;
       var body=new StackPanel();body.Children.Add(Text(message,14,"text"));
-      var notes=data.ContainsKey("release_notes")?data["release_notes"] as object[]:null;
-      if(notes!=null && notes.Length>0){
+      var notes=data.ContainsKey("release_notes")?data["release_notes"] as System.Collections.IList:null;
+      if(notes!=null && notes.Count>0){
         var heading=Text("更新内容",14,"text");heading.FontWeight=FontWeights.SemiBold;heading.Margin=new Thickness(0,14,0,5);body.Children.Add(heading);
         foreach(object note in notes){var line=Text("• "+Convert.ToString(note),13,"text");line.VerticalAlignment=VerticalAlignment.Top;line.Margin=new Thickness(0,3,0,0);body.Children.Add(line);}
       }
@@ -1487,6 +1487,8 @@ namespace Mason {
       if(Busy || modalResult!=null)return;
       bool accepted=await Confirm("恢复默认设置","确定要重置所有设置吗？个人词库和学习记录会保留。");
       if(!accepted)return;
+      if(Installed() && qaFolder==null && File.Exists(VoiceOptions.PathIn(rimeDir)) &&
+          !ApplyVoice(VoiceOptions.Read(rimeDir),VoiceOptions.Default))return;
       Reset();
       ShowNotice(Installed()?"正在恢复默认设置":"预览已恢复默认设置");
       QueueSettingsApply(0);
@@ -1567,13 +1569,14 @@ namespace Mason {
     }
 
     private void EnableDictionaryControls(bool enabled) {
-      foreach(var control in new Control[]{resetButton,updateButton,checkUpdatesButton,punctuationSwitch,
+      foreach(var control in new Control[]{resetButton,versionNotesButton,updateButton,checkUpdatesButton,punctuationSwitch,
           correctionSwitch,learningSwitch,autonomousSwitch,cloudSwitch,emojiSwitch}) {
         if(control!=null)control.IsEnabled=enabled;
       }
       foreach(var choice in fuzzyChoices)choice.IsEnabled=enabled;
       foreach(var choice in inputMethodChoices)choice.IsEnabled=enabled;
       foreach(var choice in shuangpinChoices)choice.IsEnabled=enabled;
+      foreach(var control in voiceControls)control.IsEnabled=enabled && Installed();
     }
 
     private async Task UpdateDictionary() {
@@ -1894,13 +1897,25 @@ namespace Mason {
 
     public Task<bool> Info(string heading,string message){return ShowModal(heading,Text(message,14,"text"),false,null);}
     private Task<bool> Confirm(string heading,string message){return ShowModal(heading,Text(message,14,"text"),true,null);}
-    private Task<bool> ShowModal(string heading,UIElement body,bool cancelable,Func<bool> validate,string confirmText="确定",string confirmKind="text",double confirmWidth=64,double width=348,IInputElement initialFocus=null,Action<StackPanel> configureActions=null){
+    private Task<bool> ShowModal(string heading,UIElement body,bool cancelable,Func<bool> validate,string confirmText="确定",string confirmKind="text",double confirmWidth=64,double width=348,IInputElement initialFocus=null,Action<StackPanel> configureActions=null,FrameworkElement headerAction=null){
       if(modalResult!=null)return modalResult.Task;
       focusBeforeModal=qaFolder==null?Keyboard.FocusedElement:null;
       modalResult=new TaskCompletionSource<bool>();overlay.Children.Clear();overlay.Visibility=Visibility.Visible;
       var veil=new Border {Background=new SolidColorBrush(Color.FromArgb(86,0,0,0)),Opacity=0};overlay.Children.Add(veil);
       modalCard=new Border {Width=width,MinHeight=172,CornerRadius=new CornerRadius(28),Background=BrushOf("dialog"),Padding=new Thickness(24,22,24,16),HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Center,RenderTransformOrigin=new Point(.5,.5),Opacity=0};overlay.Children.Add(modalCard);
-      var content=new StackPanel();modalCard.Child=content;var label=Text(heading,22,"text");label.Margin=new Thickness(0,0,0,16);content.Children.Add(label);content.Children.Add(body);
+      var content=new StackPanel();modalCard.Child=content;
+      var label=Text(heading,22,"text");
+      if(headerAction==null){
+        label.Margin=new Thickness(0,0,0,16);
+        content.Children.Add(label);
+      }else{
+        var headingRow=new DockPanel {Margin=new Thickness(0,0,0,16)};
+        DockPanel.SetDock(headerAction,Dock.Right);
+        headingRow.Children.Add(headerAction);
+        headingRow.Children.Add(label);
+        content.Children.Add(headingRow);
+      }
+      content.Children.Add(body);
       var actions=new StackPanel {Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right,Margin=new Thickness(0,20,0,0)};content.Children.Add(actions);
       if(cancelable){var cancel=Btn("取消",async delegate{await Dismiss(false);},64,"text",null,false,40);cancel.Background=Brushes.Transparent;actions.Children.Add(cancel);}
       SettingsButton confirm=null;if(confirmText!=null){confirm=Btn(confirmText,async delegate{if(validate!=null && !validate()){SetStatus("请输入6位十六进制颜色值。");return;}await Dismiss(true);},confirmWidth,confirmKind,null,false,40);if(confirmKind=="text")confirm.Background=Brushes.Transparent;actions.Children.Add(confirm);}

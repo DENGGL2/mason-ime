@@ -18,11 +18,13 @@
 python -B .\_files\scripts\build_release.py --output-dir .\release\Mason
 ```
 
-该命令依次编译 x86 / x64 原生标红组件、WPF 设置程序、图形安装器和运行库，再按清单生成运行目录 `release/Mason`。输出目录必须不存在；如果已经构建过，选择一个新的目录名，保留旧结果。
+该命令依次编译 x86 / x64 原生标红组件、语音听写与手机听写接收程序、WPF 设置程序、图形安装器和运行库，再按清单生成运行目录 `release/Mason`。输出目录必须不存在；如果已经构建过，选择一个新的目录名，保留旧结果。
 
 生成的 `release/Mason/Mason.Install.exe` 是安装入口。发布时将整个 `Mason` 文件夹压缩，不能仅分发这个 EXE。包内 `_files/install-manifest.json` 记录每个运行文件的大小和 SHA-256。
 
 如果托管程序和原生组件已经编译好，可以传入 `--no-build` 仅生成运行目录。
+
+64 位 Windows 离线听写可以选装普通话模型。将 [Zipformer 普通话 INT8 模型](https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-streaming-zipformer-zh-int8-2025-06-30.tar.bz2) 的三个 ONNX 文件和 `tokens.txt`，与 [sherpa-onnx 2.0.4 CPU 运行库](https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/sherpa-onnx-v2.0.4-win-x64-shared-MT-Release-no-tts-lib.tar.bz2) 的三个运行 DLL 及许可文件放入同一个目录。用 `--voice-model-dir` 指向该目录即可打进安装包。已安装的 Mason 在设置程序同目录的 `voice-model` 中加载模型，缺少模型时使用 Windows 普通话识别。
 
 ## 单文件安装器
 
@@ -30,9 +32,9 @@ python -B .\_files\scripts\build_release.py --output-dir .\release\Mason
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\setup\build_setup.ps1 `
-  -PackageZip .\Mason-2.4.12-Windows.zip `
-  -OutputExe .\Mason-2.4.12-Setup.exe `
-  -BuildDir .\build\setup-2.4.12
+  -PackageZip .\Mason-2.5.0-Windows.zip `
+  -OutputExe .\Mason-2.5.0-Setup.exe `
+  -BuildDir .\build\setup-2.5.0
 ```
 
 ## 简拼与学习回归

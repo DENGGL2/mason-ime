@@ -17,6 +17,10 @@ Mason 在 Rime / 小狼毫引擎和白霜拼音方案之上定制 Windows 界面
 | json.lua / rxi | Lua 中的 JSON 编解码，保留源码中的 MIT 许可 | [rxi/json.lua](https://github.com/rxi/json.lua) |
 | OpenCC | 简繁、地域字形及其他转换 | [BYVoid/OpenCC](https://github.com/BYVoid/OpenCC) |
 | WinSparkle | 上游 Windows 引擎附带的更新组件；Mason 设置中的版本检查使用 GitHub Releases API | [vslavik/winsparkle](https://github.com/vslavik/winsparkle) |
+| sherpa-onnx / Zipformer | 可选的本地普通话流式听写，运行库和模型均采用 Apache-2.0 | [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx/tree/v2.0.4) · [普通话 INT8 模型](https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-zh-int8-2025-06-30) |
+| ONNX Runtime | 可选离线模型的 CPU 推理运行库，采用 MIT 协议，附第三方说明 | [microsoft/onnxruntime](https://github.com/microsoft/onnxruntime/tree/v1.28.2) |
+| NAudio | Windows 麦克风采集，采用 MIT 协议 | [naudio/NAudio](https://github.com/naudio/NAudio) · [_files/ui/NAudio-LICENSE.txt](_files/ui/NAudio-LICENSE.txt) |
+| QRCoder | 生成手机听写配对二维码，采用 MIT 协议 | [codebude/QRCoder](https://github.com/codebude/QRCoder) · [_files/ui/QRCoder-LICENSE.txt](_files/ui/QRCoder-LICENSE.txt) |
 | FlClash | 设置和安装界面的布局、控件及动效参考，参考版本 0.9.3；Mason 前端使用 WPF 编写 | [chen08209/FlClash](https://github.com/chen08209/FlClash) |
 
 第三方组件继续适用各自的开源协议与版权说明，本项目的 GPL-3.0 不替代这些协议。上游 Rime / 小狼毫与白霜拼音的许可及原始版权保留。引擎自带的 7-Zip、curl、libiconv 等工具和依赖也保留随引擎分发的许可文件。

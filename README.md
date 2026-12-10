@@ -6,6 +6,7 @@
 
 ## 功能与特点
 
+- Windows **语音听写**支持短按切换或按住说话，可自定义快捷键。64 位安装包内置普通话离线流式识别。语音提示跟随输入光标，支持浅色与深色。
 - **拼音输入**：全拼和六套双拼方案共用完整本地词库，支持个人词条学习、简繁切换、12 组可选模糊音，以及日期、符号和可开关的 Emoji 候选。
 - **标点与符号**：数字或英文输入后一秒内输入逗号、句号时，可自动切换为英文标点；符号快捷编码由 `/` 改为双击输入 `uu`。
 - **输入内容**：云候选默认关闭，开启后在后台自动查询，以词语右上角的空心云朵标记来源；表情候选可独立开关。
@@ -22,8 +23,10 @@
 
 ## 安装
 
-1. 从 [Releases](https://github.com/DENGGL2/mason-ime/releases/latest) 下载 `Mason-2.4.12-Windows.zip`，完整解压。
-2. 运行文件夹内的 `Mason.Install.exe`，选择安装地址并开始安装。已有 Mason 会沿用原路径进行覆盖更新。
+[查看 2.5 的更新内容](docs/release-2.5.md)
+
+1. 从 [Releases](https://github.com/DENGGL2/mason-ime/releases/latest) 下载并运行 `Mason-2.5.0-Setup.exe`。也可下载 `Mason-2.5.0-Windows.zip`，完整解压后运行 `Mason.Install.exe`。
+2. 选择安装地址并开始安装。已有 Mason 会沿用原路径进行覆盖更新。
 3. 用 `Win + 空格` 切换输入法，从系统输入法右键菜单打开设置。
 
 使用环境：**Windows 10 / 11、.NET Framework 4.8、Python 3.10 或更新版本**。设置后端使用 Python 标准库；运行包不内置 Python。引擎优先从包内安装，缺失时再联网下载。

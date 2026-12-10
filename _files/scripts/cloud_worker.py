@@ -62,7 +62,7 @@ def parse_response(data):
 
 def query(code):
     request = urllib.request.Request(URL, data=serialize(code), method='POST',
-        headers={'Content-Type': 'application/octet-stream', 'User-Agent': 'MasonIME/2.4.12'})
+        headers={'Content-Type': 'application/octet-stream', 'User-Agent': 'MasonIME/2.5.0'})
     with urllib.request.urlopen(request, timeout=2.0) as response:
         if response.status != 200: raise ValueError('Cloud service did not return success.')
         data = response.read(2048)
