@@ -111,6 +111,14 @@ def main():
             words = list(dict.fromkeys(entry['word'] for entry in mappings))
             emit(dict(type='result', ok=True, data={'words': words, 'mappings': mappings}))
             return 0
+        if action == 'download_voice_pack':
+            import voice_pack
+            user = Path(core.get_rime_dir())
+            if not user.is_dir() or not core.get_weasel_dir():
+                raise RuntimeError('请先安装 Mason 输入法。')
+            voice_pack.install(user, progress=lambda item: emit(dict(type='progress', **item)))
+            emit(dict(type='result', ok=True, message='语音包下载完成。'))
+            return 0
         if action in ('check_update', 'watch_updates', 'download_update', 'launch_update'):
             rime_dir = core.get_rime_dir()
             folders = mason_paths.folders(__file__)

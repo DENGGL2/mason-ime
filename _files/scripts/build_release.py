@@ -48,7 +48,7 @@ ui_names = {
 }
 script_names = {
     "settings_backend.py", "settings_core.py", "mason_paths.py", "fuzzy_settings.py", "correction_settings.py", "shuangpin_settings.py",
-    "punctuation_settings.py", "dictionary_updater.py",
+    "punctuation_settings.py", "dictionary_updater.py", "voice_pack.py",
     "github_updates.py", "application_updater.py", "update_state.py", "windows_notifications.py", "mason_notify.ps1",
     "cloud_controller.py", "cloud_worker.py", "dictionary_exporter.py", "dictionary_usage.py", "learning_history.py",
     "_migrate_layout.ps1", "_settings_entry.ps1", "_menu_protocol.ps1", "_apply_ui.ps1", "_tray_menu.ps1",
@@ -76,7 +76,9 @@ def include(relative):
     if parts[1] == "scripts":
         return len(parts) == 3 and relative.name in script_names
     if parts[1] == "ui":
-        return len(parts) == 3 and relative.name in ui_names or len(parts) == 4 and parts[2] == "icons" and relative.name in {"appearance.svg", "input.svg", "guide.svg"}
+        return (len(parts) == 3 and relative.name in ui_names
+                or len(parts) == 4 and parts[2] == "icons" and relative.name in {"appearance.svg", "input.svg", "guide.svg"}
+                or len(parts) == 4 and parts[2] == "voice-licenses" and relative.name in voice_model_names[7:])
     return False
 
 

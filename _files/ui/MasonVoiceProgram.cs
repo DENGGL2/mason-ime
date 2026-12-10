@@ -27,12 +27,13 @@ namespace Mason.Voice {
           if (!instance.WaitOne(1600)) return 0;
         } catch (AbandonedMutexException) { }
         try {
-          if (!VoiceOptions.Read(directory).Enabled) return 0;
+          string modelDirectory = VoiceOptions.FindModelDirectory(directory);
+          if (!VoiceOptions.Read(directory).Enabled || modelDirectory == null || !Environment.Is64BitProcess) return 0;
           using (var stop = new EventWaitHandle(false, EventResetMode.AutoReset, name + "-Stop")) {
             var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
             var notice = new VoiceNotice(directory);
             try {
-              using (var host = new VoiceHost(directory, stop, app.Shutdown, notice)) return app.Run();
+              using (var host = new VoiceHost(directory, stop, app.Shutdown, notice, modelDirectory)) return app.Run();
             } finally { notice.Release(); }
           }
         } finally { instance.ReleaseMutex(); }
@@ -68,12 +69,12 @@ namespace Mason.Voice {
       }
     }
 
-    internal VoiceHost(string directory, EventWaitHandle stop, Action shutdown, VoiceNotice notice) {
+    internal VoiceHost(string directory, EventWaitHandle stop, Action shutdown, VoiceNotice notice, string modelDirectory) {
       this.directory = directory;
       this.stop = stop;
       this.shutdown = shutdown;
       this.notice = notice;
-      onlineModel = OnlineMandarinModel.BeginLoad();
+      onlineModel = OnlineMandarinModel.BeginLoad(modelDirectory);
       messages = new HwndSource(new HwndSourceParameters("Mason Voice Shortcut") {
         WindowStyle = unchecked((int)0x80000000), ExtendedWindowStyle = 0x08000080, Width = 0, Height = 0
       });

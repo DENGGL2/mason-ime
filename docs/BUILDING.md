@@ -24,7 +24,7 @@ python -B .\_files\scripts\build_release.py --output-dir .\release\Mason
 
 如果托管程序和原生组件已经编译好，可以传入 `--no-build` 仅生成运行目录。
 
-64 位 Windows 离线听写可以选装普通话模型。将 [Zipformer 普通话 INT8 模型](https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-streaming-zipformer-zh-int8-2025-06-30.tar.bz2) 的三个 ONNX 文件和 `tokens.txt`，与 [sherpa-onnx 2.0.4 CPU 运行库](https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/sherpa-onnx-v2.0.4-win-x64-shared-MT-Release-no-tts-lib.tar.bz2) 的三个运行 DLL 及许可文件放入同一个目录。用 `--voice-model-dir` 指向该目录即可打进安装包。已安装的 Mason 在设置程序同目录的 `voice-model` 中加载模型，缺少模型时使用 Windows 普通话识别。
+64 位 Windows 离线听写可以选装普通话模型。将 [Zipformer 普通话 INT8 模型](https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-streaming-zipformer-zh-int8-2025-06-30.tar.bz2) 的三个 ONNX 文件和 `tokens.txt`，与 [sherpa-onnx 2.0.4 CPU 运行库](https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/sherpa-onnx-v2.0.4-win-x64-shared-MT-Release-no-tts-lib.tar.bz2) 的三个运行 DLL 及许可文件放入同一个目录。用 `--voice-model-dir` 指向该目录即可打进安装包。标准安装包采用按需下载。下载后的离线包保存在个人数据的 `voice-model` 目录，并在后续升级时复用。内置包仍可从设置程序同目录的 `voice-model` 加载。
 
 ## 单文件安装器
 

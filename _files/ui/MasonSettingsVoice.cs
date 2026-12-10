@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Automation;
@@ -19,9 +20,24 @@ namespace Mason {
     private static readonly Color VoiceConnectedColor = Color.FromRgb(0x27, 0xA4, 0x61);
 
     private void BuildVoice() {
+      RefreshVoice(SectionCard(10));
+    }
+
+    private void RefreshVoice(StackPanel content) {
       voiceControls.Clear();
+      content.Children.Clear();
+      if (VoiceOptions.FindModelDirectory(rimeDir) == null) {
+        CardHeading(content, "语音输入");
+        content.Children.Add(Text("通过麦克风语音转文字", 14, "muted"));
+        var download = SectionAction("下载", async delegate { await DownloadVoicePack(content); });
+        download.Margin = new Thickness(0, 12, 0, 0);
+        download.IsEnabled = !Busy && Installed();
+        voiceControls.Add(download);
+        content.Children.Add(download);
+        return;
+      }
+
       var options = VoiceOptions.Read(rimeDir);
-      var content = SectionCard(10);
       var row = new DockPanel { Margin = new Thickness(0, 0, 0, 4) };
       var toggle = new SettingsSwitch(this, options.Enabled, "语音输入") { VerticalAlignment = VerticalAlignment.Center };
       DockPanel.SetDock(toggle, Dock.Right);
@@ -94,6 +110,64 @@ namespace Mason {
       };
       toggle.Checked += changed;
       toggle.Unchecked += changed;
+    }
+
+    private async Task DownloadVoicePack(StackPanel content) {
+      if (Busy || !ready || !Installed() || modalResult != null) return;
+      if (!Environment.Is64BitOperatingSystem) {
+        await Info("语音包暂不可用", "普通话离线语音包需要 64 位 Windows。");
+        return;
+      }
+      await FlushQueuedSettings();
+      if (Busy || !Installed() || modalResult != null) return;
+      if (VoiceOptions.FindModelDirectory(rimeDir) != null) {
+        RefreshVoice(content);
+        return;
+      }
+
+      bool retry;
+      do {
+        retry = false;
+        Busy = true;
+        EnableDictionaryControls(false);
+        string failure = null;
+        bool canceled;
+        using (var cancellation = new CancellationTokenSource()) {
+          updateCancellation = cancellation;
+          var progress = new UpdateProgressView(this, "正在准备语音包…");
+          var modal = ShowModal("下载语音包", progress.Body, true, null, confirmText: null);
+          var opening = Task.Delay(Motion.Enabled ? Motion.DialogMs : 0);
+          try {
+            var result = await backend.RunEvents("download_voice_pack", null, item => Dispatcher.BeginInvoke(new Action(delegate {
+              if (updateCancellation == cancellation && !cancellation.IsCancellationRequested && !modalClosing)
+                progress.Report(item);
+            })), cancellation.Token);
+            if (!Convert.ToBoolean(result["ok"])) throw new InvalidOperationException(Convert.ToString(result["message"]));
+          } catch (OperationCanceledException) { }
+            catch (Exception error) { failure = error.Message; }
+          await opening;
+          canceled = cancellation.IsCancellationRequested;
+          updateCancellation = null;
+          if (modalResult != null) await Dismiss(!canceled && failure == null);
+          await modal;
+        }
+
+        Busy = false;
+        EnableDictionaryControls(true);
+        if (VoiceOptions.FindModelDirectory(rimeDir) != null) {
+          RefreshVoice(content);
+          PruneButtons();
+          ShowNotice("语音包下载完成");
+          if (VoiceOptions.Read(rimeDir).Enabled && !VoiceOptions.IsRunning(rimeDir)) {
+            try { VoiceOptions.Start(appDir); }
+            catch (Exception error) { ShowNotice("语音包已就绪，听写启动未完成。 " + error.Message); }
+          }
+          return;
+        }
+        if (!canceled)
+          retry = await ShowModal("下载未完成", Text(failure ?? "语音包尚未就绪，请重试。", 14, "text"),
+            true, null, "重试", "primary", 88);
+      } while (retry);
     }
 
     private static Ellipse VoiceStatusDot() {

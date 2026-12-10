@@ -31,6 +31,33 @@ namespace Mason.Common {
     internal static VoiceOptions Default { get { return new VoiceOptions(false, VoiceTrigger.Tap, DefaultKey, 0); } }
     internal static string PathIn(string directory) { return Path.Combine(directory, "mason-voice.json"); }
 
+    private const string ModelFolder = "voice-model";
+    private static readonly string[] ModelFiles = {
+      "encoder.int8.onnx", "decoder.onnx", "joiner.int8.onnx", "tokens.txt",
+      "sherpa-onnx-c-api.dll", "onnxruntime.dll", "onnxruntime_providers_shared.dll"
+    };
+
+    internal static string FindModelDirectory(string profile) {
+      if (!Environment.Is64BitOperatingSystem) return null;
+      if (!String.IsNullOrEmpty(profile)) {
+        var downloaded = Path.Combine(profile, ModelFolder);
+        if (ModelExists(downloaded)) return downloaded;
+      }
+      var bundled = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, ModelFolder);
+      return ModelExists(bundled) ? bundled : null;
+    }
+
+    private static bool ModelExists(string root) {
+      try {
+        foreach (string name in ModelFiles) {
+          var file = new FileInfo(Path.Combine(root, name));
+          if (!file.Exists || file.Length == 0) return false;
+        }
+        return true;
+      } catch (IOException) { return false; }
+        catch (UnauthorizedAccessException) { return false; }
+    }
+
     internal static bool IsShortcut(int key, uint modifiers) {
       if ((modifiers & ~(Alt | Control | Shift)) != 0) return false;
       // F12 is reserved by Windows. Mason uses F24 internally.

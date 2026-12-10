@@ -3,6 +3,7 @@ using System.Collections.Concurrent;
 using System.ComponentModel;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -10,7 +11,6 @@ using Microsoft.Win32.SafeHandles;
 
 namespace Mason.Voice {
   internal sealed class OnlineMandarinModel : IDisposable {
-    internal const string DirectoryName = "voice-model";
     private const string RuntimeVersion = "2.0.4";
     private const string LibraryName = "sherpa-onnx-c-api.dll";
     private static readonly float[] TailSilence = new float[(int)(VoiceCapture.SampleRate * .66)];
@@ -21,9 +21,7 @@ namespace Mason.Voice {
       this.recognizer = recognizer;
     }
 
-    internal static Task<OnlineMandarinModel> BeginLoad() {
-      string directory = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, DirectoryName);
-      if (!Environment.Is64BitProcess || !File.Exists(Path.Combine(directory, LibraryName))) return null;
+    internal static Task<OnlineMandarinModel> BeginLoad(string directory) {
       return Task.Run(() => {
         OnlineMandarinModel model = null;
         try {
@@ -56,8 +54,12 @@ namespace Mason.Voice {
       string library = RequireFile(directory, LibraryName);
       // Resolve the runtime and ONNX Runtime from the same verified installation directory.
       const uint searchDllLoadDir = 0x00000100, searchDefaultDirs = 0x00001000;
-      if (LoadLibraryEx(library, IntPtr.Zero, searchDllLoadDir | searchDefaultDirs) == IntPtr.Zero)
-        throw new Win32Exception(Marshal.GetLastWin32Error());
+      using (VerifyRuntime(library, "7040c4df0b2ef8aceed05e63e5ed97fc23377122b84a6b86798695f879dac57e"))
+      using (VerifyRuntime(RequireFile(directory, "onnxruntime.dll"), "7f66f939a881baf4f46a2216496798edf4a1429878b646d12674aa62f27d8a25"))
+      using (VerifyRuntime(RequireFile(directory, "onnxruntime_providers_shared.dll"), "551d0e1fe4c227d8542314ba718d52f4379e0c7bfe729a37c59833a884e27b4d")) {
+        if (LoadLibraryEx(library, IntPtr.Zero, searchDllLoadDir | searchDefaultDirs) == IntPtr.Zero)
+          throw new Win32Exception(Marshal.GetLastWin32Error());
+      }
       if (Marshal.PtrToStringAnsi(SherpaOnnxGetVersionStr()) != RuntimeVersion)
         throw new InvalidDataException("The offline speech runtime version does not match Mason.");
       var handle = SherpaOnnxCreateOnlineRecognizer(ref config);
@@ -66,6 +68,21 @@ namespace Mason.Voice {
         throw new InvalidDataException("Could not open the Mandarin speech model.");
       }
       return new OnlineMandarinModel(handle);
+    }
+
+    private static FileStream VerifyRuntime(string path, string expected) {
+      var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+      try {
+        using (var sha = SHA256.Create()) {
+          string digest = BitConverter.ToString(sha.ComputeHash(stream)).Replace("-", "");
+          if (!String.Equals(digest, expected, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("离线语音运行库校验失败。");
+        }
+        return stream;
+      } catch {
+        stream.Dispose();
+        throw;
+      }
     }
 
     private static string RequireFile(string directory, string name) {
