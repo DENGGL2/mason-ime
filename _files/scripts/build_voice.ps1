@@ -42,6 +42,20 @@ if (!$speech) { throw 'System.Speech.dll was not found in .NET Framework.' }
 $refs = @('System.dll','System.Core.dll','System.Xaml.dll','System.Web.Extensions.dll')
 $refs += $speech.FullName
 $refs += Join-Path $framework 'netstandard.dll'
+$windowsUnionRoot = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits/10/UnionMetadata'
+$windowsKitVersion = Get-ChildItem -LiteralPath $windowsUnionRoot -Directory -ErrorAction SilentlyContinue |
+    Where-Object { $_.Name -match '^\d+\.\d+\.\d+\.\d+$' } |
+    Sort-Object { [version]$_.Name } -Descending | Select-Object -First 1
+if (!$windowsKitVersion) { throw 'Windows SDK UnionMetadata was not found.' }
+$windowsWinmd = Join-Path $windowsKitVersion.FullName 'Windows.winmd'
+if (!(Test-Path -LiteralPath $windowsWinmd)) { throw 'Windows.winmd was not found.' }
+$refs += $windowsWinmd
+$runtimeGac = Join-Path $env:WINDIR 'Microsoft.NET/assembly/GAC_MSIL'
+foreach ($runtimeAssembly in @('System.Runtime.WindowsRuntime','System.Runtime.InteropServices.WindowsRuntime','System.Runtime')) {
+    $runtimeReference = Get-ChildItem -LiteralPath (Join-Path $runtimeGac $runtimeAssembly) -Filter ($runtimeAssembly + '.dll') -Recurse -File -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (!$runtimeReference) { throw "$runtimeAssembly.dll was not found in the .NET Framework GAC." }
+    $refs += $runtimeReference.FullName
+}
 foreach ($name in @('PresentationFramework.dll','PresentationCore.dll','WindowsBase.dll','UIAutomationClient.dll','UIAutomationTypes.dll')) {
     $refs += Join-Path $framework "WPF/$name"
 }
@@ -49,11 +63,11 @@ foreach ($dependency in $packages) { $refs += Join-Path $output ($dependency.Nam
 $compile = @('/nologo','/target:winexe','/optimize+','/codepage:65001',('/out:' + (Join-Path $output 'Mason.Voice.exe')),('/win32icon:' + (Join-Path $ui 'Mason.ico')))
 $compile += '/win32manifest:' + (Join-Path $ui 'Mason.Voice.manifest')
 $compile += $refs | ForEach-Object { '/r:' + $_ }
-foreach ($file in @('MasonPaths.cs','MasonVoiceOptions.cs','MasonVoiceAudio.cs','MasonVoiceOnline.cs','MasonVoiceTarget.cs','MasonVoiceIcons.cs','MasonNoticeMotion.cs','MasonVoiceNotice.cs','MasonVoiceProgram.cs')) {
+foreach ($file in @('MasonPaths.cs','MasonVoiceOptions.cs','MasonVoiceKeyboardHook.cs','MasonVoiceSmtcMediaSession.cs','MasonVoiceAudio.cs','MasonVoiceActivity.cs','MasonVoicePauses.cs','MasonVoiceOnline.cs','MasonVoiceOffline.cs','MasonVoiceTarget.cs','MasonVoiceIcons.cs','MasonNoticeMotion.cs','MasonVoiceNotice.cs','MasonVoiceProgram.cs')) {
     $compile += Join-Path $ui $file
 }
 & (Join-Path $framework 'csc.exe') @compile
 if ($LASTEXITCODE -ne 0) { throw 'Desktop voice build failed.' }
-foreach ($file in @('NAudio-LICENSE.txt', 'Mason.Voice.exe.config')) {
+foreach ($file in @('NAudio-LICENSE.txt', 'Mason.Voice.exe.config', 'Mason.SileroVad.onnx', 'Mason.SileroVad-LICENSE.txt')) {
     if ($output -ne $ui) { Copy-Item -LiteralPath (Join-Path $ui $file) -Destination $output -Force }
 }

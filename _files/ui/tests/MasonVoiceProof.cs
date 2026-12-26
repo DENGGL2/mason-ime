@@ -77,7 +77,7 @@ namespace Mason.Voice {
       Require(loaded.ActionFor(false, true, false) == VoiceShortcutAction.Start, "The first tap did not start listening.");
       Require(loaded.ActionFor(true, false, false) == VoiceShortcutAction.None, "Releasing the tap stopped listening.");
       Require(loaded.ActionFor(true, true, false) == VoiceShortcutAction.Stop, "The second tap did not end listening.");
-      Require(!VoiceOptions.IsShortcut('A', 0) && !VoiceOptions.IsShortcut(0x7b, 0), "A reserved key was accepted.");
+      Require(VoiceOptions.IsShortcut('A', 0) && !VoiceOptions.IsShortcut(0x7b, 0) && VoiceOptions.IsMediaKey(0xb3), "A single key or headset media button was rejected.");
       VoiceOptions.Default.Save(folder);
       Require(!VoiceOptions.Read(folder).Enabled, "The reset did not turn voice input off.");
       Require(MandarinSpeech.IsInstalled(), "The system recognizer is unavailable.");
@@ -141,7 +141,10 @@ namespace Mason.Voice {
       var map = type.GetMethod("MapVoiceShortcut", BindingFlags.NonPublic | BindingFlags.Static);
       var chord = map.Invoke(null, new[] { original, (object)Key.F9, ModifierKeys.Control });
       Require((string)model.GetProperty("Shortcut", binding).GetValue(chord, null) == "Ctrl+F9", "Ctrl+F9 did not map to the displayed chord.");
-      Require(map.Invoke(null, new[] { original, (object)Key.H, ModifierKeys.None }) == null, "A plain letter should not override typing.");
+      var plain = map.Invoke(null, new[] { original, (object)Key.H, ModifierKeys.None });
+      Require(plain != null && (string)model.GetProperty("Shortcut", binding).GetValue(plain, null) == "H", "A single letter could not be selected.");
+      var media = map.Invoke(null, new[] { original, (object)Key.MediaPlayPause, ModifierKeys.None });
+      Require(media != null && (string)model.GetProperty("Shortcut", binding).GetValue(media, null) == "播放/暂停", "A headset media button could not be selected.");
       click("保存");
       Pump(520);
       Require(Elements(window).OfType<TextBlock>().Any(item => item.Text == "F8"), "The card did not show the captured shortcut.");

@@ -19,7 +19,7 @@ if stage.exists():
     raise RuntimeError("Output directory already exists; preserve it and choose a new path.")
 voice_model_names = (
     "sherpa-onnx-c-api.dll", "onnxruntime.dll", "onnxruntime_providers_shared.dll",
-    "encoder.int8.onnx", "decoder.onnx", "joiner.int8.onnx", "tokens.txt",
+    "encoder.int8.onnx", "decoder.int8.onnx", "tokens.txt", "gtcrn_simple.onnx",
     "sherpa-onnx-LICENSE.txt", "onnxruntime-LICENSE.txt", "onnxruntime-ThirdPartyNotices.txt",
     "zipformer-model-README.md",
 )
@@ -34,14 +34,19 @@ if not args.no_build:
                     "-File", str(development / "_files/scripts/build_native_text.ps1"),
                     "-PackageDir", str(development), "-BuildDir", str(development / "build/native-text")],
                    creationflags=subprocess.CREATE_NO_WINDOW, check=True)
+    # Python started under PowerShell 7 can pass incompatible Core modules
+    # to Windows PowerShell 5.1. Resolve the inbox cmdlets from its own path.
+    build_env = os.environ.copy()
+    build_env["PSModulePath"] = os.pathsep.join([str(powershell.parent / "Modules"), build_env.get("PSModulePath", "")])
     for script in ("build_voice.ps1", "build_mobile.ps1", "build_settings.ps1", "build_installer.ps1"):
         subprocess.run([str(powershell), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-                        "-File", str(development / "_files/scripts" / script)],
+                        "-File", str(development / "_files/scripts" / script)], env=build_env,
                        creationflags=subprocess.CREATE_NO_WINDOW, check=True)
 assert not stage.exists(), "Preserve any existing runtime package; do not overwrite it."
 ui_names = {
     "Mason.Settings.exe", "Mason.Settings.exe.config", "Mason.Deployer.exe", "Mason.Deployer.exe.config",
     "Mason.Server.exe", "Mason.Server.exe.config", "Mason.Compatibility.exe", "Mason.InputSetup.exe",
+    "Mason.SileroVad.onnx", "Mason.SileroVad-LICENSE.txt",
     "Mason.Voice.exe", "Mason.Voice.exe.config", "NAudio.Core.dll", "NAudio.WinMM.dll", "NAudio-LICENSE.txt",
     "Mason.Mobile.exe", "QRCoder.dll", "QRCoder-LICENSE.txt",
     "Mason.NativeTools.dll", "Mason.ico", "default-appearance.yaml", "project-info.json"
@@ -102,7 +107,7 @@ for path in sorted(development.rglob("*")):
     elif relative.as_posix() != "_files/install-manifest.json":
         excluded.append(dict(path=relative.as_posix(), bytes=path.stat().st_size))
 if args.voice_model_dir:
-    voice_target = stage / "_files/ui/voice-model"
+    voice_target = stage / "_files/ui/voice-model-paraformer"
     voice_target.mkdir(parents=True)
     for name in voice_model_names:
         target = voice_target / name

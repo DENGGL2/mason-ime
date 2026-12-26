@@ -138,11 +138,24 @@ try{
     $taskShimBytes=[IO.File]::ReadAllBytes($taskShim)
     Set-LayoutStage '正在检查现有目录' 0 5
     if(-not $FileCopyOnly){
+        # Keep these two exits before any directory, file or registry changes.
+        # The installer can safely repeat this check when Windows restarts the engine.
         foreach($taskProcess in @(Get-Process -Name WeaselServer -ErrorAction SilentlyContinue)){
-            try{if($taskProcess.Path -ieq (Join-Path $taskEngine 'WeaselServer.exe')){throw '请先停止麻绳服务再迁移目录。'}}catch [ComponentModel.Win32Exception] {}
+            try{
+                if($taskProcess.Path -ieq (Join-Path $taskEngine 'WeaselServer.exe')){
+                    [Console]::Error.WriteLine('请先停止麻绳服务再迁移目录。')
+                    exit 75
+                }
+            }catch [ComponentModel.Win32Exception] {}
         }
         foreach($taskProcess in @(Get-Process -Name Mason.Settings -ErrorAction SilentlyContinue)){
-            try{if($taskProcess.Path.StartsWith($taskApp+'\',[StringComparison]::OrdinalIgnoreCase)){throw '请先关闭麻绳设置窗口再迁移目录。'}}catch [ComponentModel.Win32Exception] {}
+            try{
+                $taskProcessPath=$taskProcess.Path
+                if($taskProcessPath -and $taskProcessPath.StartsWith($taskApp+'\',[StringComparison]::OrdinalIgnoreCase)){
+                    [Console]::Error.WriteLine('请先关闭麻绳设置窗口再迁移目录。')
+                    exit 76
+                }
+            }catch [ComponentModel.Win32Exception] {}
         }
     }
     $taskOldBackups=Join-Path $taskApp 'Mason-备份'
@@ -194,7 +207,9 @@ try{
         $taskCompatibilityProcess=[Diagnostics.Process]::Start($taskStart)
         try{if(-not $taskCompatibilityProcess.WaitForExit(60000)){throw '中文目录兼容性检查超时。'};if($taskCompatibilityProcess.ExitCode -ne 0){throw ('中文目录兼容性更新失败：'+[IO.File]::ReadAllText($taskCompatibilityReport,[Text.Encoding]::UTF8))}}finally{$taskCompatibilityProcess.Dispose()}
     }
-    $taskRuntime=@{product='Mason';version='2.4.4';app_dir=$taskApp;user_dir=$taskUserTarget;log_dir=$taskLogs}
+    $taskVersionInfo=[Diagnostics.FileVersionInfo]::GetVersionInfo($taskShim)
+    $taskProductVersion='{0}.{1}.{2}' -f $taskVersionInfo.FileMajorPart,$taskVersionInfo.FileMinorPart,$taskVersionInfo.FileBuildPart
+    $taskRuntime=@{product='Mason';version=$taskProductVersion;app_dir=$taskApp;user_dir=$taskUserTarget;log_dir=$taskLogs}
     [IO.File]::WriteAllText((Join-Path $taskProgram 'mason-runtime.json'),(ConvertTo-Json -InputObject $taskRuntime -Compress),[Text.UTF8Encoding]::new($false))
     Set-LayoutStage '归档运行日志' 85 90
     $taskPriorLogs=$PreviousLogDir

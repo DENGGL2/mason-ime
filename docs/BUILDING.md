@@ -24,7 +24,9 @@ python -B .\_files\scripts\build_release.py --output-dir .\release\Mason
 
 如果托管程序和原生组件已经编译好，可以传入 `--no-build` 仅生成运行目录。
 
-64 位 Windows 离线听写可以选装普通话模型。将 [Zipformer 普通话 INT8 模型](https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-streaming-zipformer-zh-int8-2025-06-30.tar.bz2) 的三个 ONNX 文件和 `tokens.txt`，与 [sherpa-onnx 2.0.4 CPU 运行库](https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/sherpa-onnx-v2.0.4-win-x64-shared-MT-Release-no-tts-lib.tar.bz2) 的三个运行 DLL 及许可文件放入同一个目录。用 `--voice-model-dir` 指向该目录即可打进安装包。标准安装包采用按需下载。下载后的离线包保存在个人数据的 `voice-model` 目录，并在后续升级时复用。内置包仍可从设置程序同目录的 `voice-model` 加载。
+64 位 Windows 离线听写默认用流式 Paraformer INT8 和 GTCRN 降噪。听写结束后可选 SenseVoice 重识别校正，或 X-ASR Zipformer Transducer 作为整句定稿；两个模型均由语音设置按需下载到个人数据，未下载时继续使用 Paraformer 结果。X-ASR 使用 BPE 词表。下载后的主模型保存在 `voice-model-paraformer`；SenseVoice 和 X-ASR 分别保存在 `voice-model-sensevoice`、`voice-model-xasr`。已有 `voice-model` Zipformer 文件夹会保留作回退，程序优先加载 Paraformer。内置包从设置程序同目录的 `voice-model-paraformer` 加载。
+
+本地人声检测使用随程序提供的 Silero VAD 和同目录的 MIT 许可证。停顿只用于提前校正，听写仍由用户手动结束。
 
 ## 单文件安装器
 
@@ -32,9 +34,9 @@ python -B .\_files\scripts\build_release.py --output-dir .\release\Mason
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\setup\build_setup.ps1 `
-  -PackageZip .\Mason-2.5.0-Windows.zip `
-  -OutputExe .\Mason-2.5.0-Setup.exe `
-  -BuildDir .\build\setup-2.5.0
+  -PackageZip .\Mason-2.5.1-Windows.zip `
+  -OutputExe .\Mason-2.5.1-Setup.exe `
+  -BuildDir .\build\setup-2.5.1
 ```
 
 ## 简拼与学习回归

@@ -42,8 +42,36 @@ function M.func(input, env)
     cloud_words = env.cloud_matches or {}
   end
   local count = 0
+  local normal_count = 0
+  local normal_prefix, deferred = {}, {}
+  local prefix_flushed = false
   local cloud_seen = {}
   local explicit_symbols = raw:match('^uu[%w]+$') ~= nil
+  local function emit_ordered(cand, lower_priority)
+    count = count + 1
+    if preserve_prefix then cand.preedit = raw end
+    local comment = (cand.comment or ''):gsub(hair_space, ''):gsub('%s', '')
+    if comment == '*' or comment == '∞' then cand.comment = '' end
+    -- Keep the local candidate and its rank when cloud and local words agree.
+    -- Uniquifier has already removed the duplicate cloud candidate here.
+    if cloud_words[cand.text] and (cand.comment or '') == '' then cand.comment = cloud_badge end
+
+    if lower_priority then
+      if prefix_flushed then yield(cand) else deferred[#deferred + 1] = cand end
+      return
+    end
+    normal_count = normal_count + 1
+    if prefix_flushed then
+      yield(cand)
+    elseif normal_count <= 5 then
+      normal_prefix[#normal_prefix + 1] = cand
+    else
+      for _, first in ipairs(normal_prefix) do yield(first) end
+      for _, later in ipairs(deferred) do yield(later) end
+      prefix_flushed = true
+      yield(cand)
+    end
+  end
   learning.filter(input, env, function(cand)
     -- Explicit uu symbol codes still work. The switch controls automatic emoji,
     -- including emoji returned directly by a cloud provider or a user entry.
@@ -52,15 +80,14 @@ function M.func(input, env)
       if cloud_seen[cand.text] then return end
       cloud_seen[cand.text] = true
     end
-    count = count + 1
-    if preserve_prefix then cand.preedit = raw end
-    local comment = (cand.comment or ''):gsub(hair_space, ''):gsub('%s', '')
-    if comment == '*' or comment == '∞' then cand.comment = '' end
-    -- Keep the local candidate and its rank when cloud and local words agree.
-    -- Uniquifier has already removed the duplicate cloud candidate here.
-    if cloud_words[cand.text] and (cand.comment or '') == '' then cand.comment = cloud_badge end
-    yield(cand)
+    local lower_priority = cand.type == 'mason_cloud'
+        or (not explicit_symbols and emoji_text(cand.text))
+    emit_ordered(cand, lower_priority)
   end)
+  if not prefix_flushed then
+    for _, first in ipairs(normal_prefix) do yield(first) end
+    for _, later in ipairs(deferred) do yield(later) end
+  end
   -- An unmatched reverse lookup has no candidate and omits the affix from its
   -- preedit. Windows can commit that preedit when ending the composition.
   -- Keep a full literal candidate so both the editor and Enter retain the u.

@@ -23,9 +23,9 @@
 
 ## 安装
 
-[查看 2.5 的更新内容](docs/release-2.5.md)
+[查看 2.5.1 的更新内容](docs/release-2.5.1.md)
 
-1. 从 [Releases](https://github.com/DENGGL2/mason-ime/releases/latest) 下载并运行 `Mason-2.5.0-Setup.exe`。也可下载 `Mason-2.5.0-Windows.zip`，完整解压后运行 `Mason.Install.exe`。
+1. 从 [Releases](https://github.com/DENGGL2/mason-ime/releases/latest) 下载并运行 `Mason-2.5.1-Setup.exe`。也可下载 `Mason-2.5.1-Windows.zip`，完整解压后运行 `Mason.Install.exe`。
 2. 选择安装地址并开始安装。已有 Mason 会沿用原路径进行覆盖更新。
 3. 用 `Win + 空格` 切换输入法，从系统输入法右键菜单打开设置。
 

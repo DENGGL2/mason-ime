@@ -14,7 +14,7 @@ if ffiOk then
     local ticksPerSecond = tonumber(frequency[0])
     return function()
       local ticks = ffi.new("long long[1]")
-      if kernel.QueryPerformanceCounter(ticks) == 0 then return os.time() end
+      if kernel.QueryPerformanceCounter(ticks) == 0 then return nil end
       return tonumber(ticks[0]) / ticksPerSecond
     end
   end)
@@ -26,23 +26,37 @@ local function is_ascii_tail(text)
 end
 
 local function now()
-  return qpcNow and qpcNow() or os.time()
+  if qpcNow then return qpcNow() end
+  return os.time()
 end
 
 local function recently_typed_ascii(env)
   if not env.last_ascii_at then return false end
-  local elapsed = os.difftime(now(), env.last_ascii_at)
-  return elapsed >= 0 and elapsed <= 1
+  local current = now()
+  if not current then
+    env.last_ascii_at = nil
+    return false
+  end
+  -- Both values use the same monotonic clock; preserve sub-second precision.
+  local elapsed = current - env.last_ascii_at
+  if elapsed >= 0 and elapsed < 1 then return true end
+  env.last_ascii_at = nil
+  return false
 end
 
 function M.init(env)
   env.enabled = env.engine.schema.config:get_bool("mason_punctuation/enabled")
   env.last_ascii_at = nil
   env.commit_connection = env.engine.context.commit_notifier:connect(function(context)
-    local text = context:get_commit_text()
-    if text and text ~= "" then
-      env.last_ascii_at = is_ascii_tail(text) and now() or nil
+    if not env.enabled or context:get_option("ascii_mode") or context:get_option("ascii_punct") then
+      env.last_ascii_at = nil
+      return
     end
+    local text = context:get_commit_text()
+    -- Adaptive punctuation commits should not extend the original one-second window.
+    if text == "," or text == "." then return end
+    local committed_at = now()
+    env.last_ascii_at = text and text ~= "" and committed_at and is_ascii_tail(text) and committed_at or nil
   end)
 end
 
@@ -65,19 +79,20 @@ function M.func(key, env)
     return 1
   end
 
-  if not modified and not key:shift() and not composing and not has_menu then
-    if (code >= 48 and code <= 57) or (code >= 65 and code <= 90) or (code >= 97 and code <= 122) then
-      env.last_ascii_at = now()
-    elseif code == 0xff08 then
-      env.last_ascii_at = nil
-    end
+  if not env.enabled or context:get_option("ascii_mode") or context:get_option("ascii_punct") then
+    env.last_ascii_at = nil
+    return 2
+  end
+  if modified or key:shift() or composing or has_menu then
+    env.last_ascii_at = nil
+    return 2
   end
 
-  if not env.enabled or context:get_option("ascii_mode") or context:get_option("ascii_punct") then return 2 end
-  if modified or key:shift() or composing or has_menu then return 2 end
-
   local ascii = ASCII_PUNCTUATION[code]
-  if not ascii then return 2 end
+  if not ascii then
+    env.last_ascii_at = nil
+    return 2
+  end
 
   if recently_typed_ascii(env) then
     env.engine:commit_text(ascii)

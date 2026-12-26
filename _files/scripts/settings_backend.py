@@ -119,6 +119,16 @@ def main():
             voice_pack.install(user, progress=lambda item: emit(dict(type='progress', **item)))
             emit(dict(type='result', ok=True, message='语音包下载完成。'))
             return 0
+        if action == 'download_voice_model':
+            import voice_pack
+            user = Path(core.get_rime_dir())
+            if not user.is_dir() or not core.get_weasel_dir():
+                raise RuntimeError('请先安装 Mason 输入法。')
+            model = str(payload.get('model') or '')
+            voice_pack.install_finalizer(user, model,
+                progress=lambda item: emit(dict(type='progress', **item)))
+            emit(dict(type='result', ok=True, message='离线校正模型下载完成。'))
+            return 0
         if action in ('check_update', 'watch_updates', 'download_update', 'launch_update'):
             rime_dir = core.get_rime_dir()
             folders = mason_paths.folders(__file__)

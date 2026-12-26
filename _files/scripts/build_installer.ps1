@@ -30,7 +30,12 @@ foreach($taskBuild in @(@{Source='MasonDeployer.cs';Output='Mason.Deployer.exe';
     $taskProxy=@('/nologo','/target:winexe','/optimize+','/codepage:65001',('/out:'+(Join-Path $taskUi $taskBuild.Output)),'/r:System.dll','/r:System.Core.dll','/r:System.Web.Extensions.dll','/r:System.Windows.Forms.dll',(Join-Path $taskUi $taskBuild.Source),(Join-Path $taskUi 'MasonPaths.cs'))
     if($taskBuild.Manifest){$taskProxy+='/win32manifest:'+(Join-Path $taskUi $taskBuild.Manifest)}
     if($taskBuild.Source -eq 'MasonDeployer.cs'){$taskProxy+=@((Join-Path $taskUi 'MasonNativeMenu.cs'),(Join-Path $taskUi 'MasonModes.cs'))}
-    if($taskBuild.Source -eq 'MasonServer.cs'){$taskProxy+=@((Join-Path $taskUi 'MasonVoiceOptions.cs'),(Join-Path $taskUi 'MasonMobileLaunch.cs'))}
+    if($taskBuild.Source -eq 'MasonServer.cs'){
+        $taskProxy+=@((Join-Path $taskUi 'MasonVoiceOptions.cs'),(Join-Path $taskUi 'MasonVoiceKeyboardHook.cs'),(Join-Path $taskUi 'MasonMobileLaunch.cs'),(Join-Path $taskUi 'MasonVoiceRecovery.cs'))
+        foreach($taskRef in @('WindowsBase.dll','PresentationCore.dll','PresentationFramework.dll')){
+            $taskProxy+='/r:'+(Join-Path $taskFramework ('WPF\'+$taskRef))
+        }
+    }
     $taskProxy+='/win32icon:'+(Join-Path $taskUi 'Mason.ico')
     & (Join-Path $taskFramework 'csc.exe') @taskProxy
     if($LASTEXITCODE -ne 0){throw ('入口编译失败：'+$taskBuild.Output)}

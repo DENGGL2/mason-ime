@@ -37,8 +37,8 @@ using Mason.Common;
 [assembly: AssemblyTitle("麻绳输入法 · 设置")]
 [assembly: AssemblyProduct("Mason")]
 [assembly: AssemblyDescription("麻绳输入法设置")]
-[assembly: AssemblyVersion("2.5.0.0")]
-[assembly: AssemblyFileVersion("2.5.0.0")]
+[assembly: AssemblyVersion("2.5.1.0")]
+[assembly: AssemblyFileVersion("2.5.1.0")]
 
 namespace Mason {
   // Data checked against FlClash v0.9.3 and its pinned prism_ui dependency.
@@ -528,7 +528,7 @@ namespace Mason {
       Closed+=delegate{SystemEvents.UserPreferenceChanged-=SystemPreferenceChanged;if(updatePoll!=null)updatePoll.Stop();noticeTimer.Stop();settingsApplyTimer.Stop();previewUpdateTimer.Stop();CancelScrollNavigation();};
       Loaded+=async delegate {await Initialize();};
       Closing+=delegate(object sender,CancelEventArgs e){
-        if(!Busy && !settingsApplyPending && !settingsApplyRunning)return;
+        if(!Busy && !settingsApplyPending && !settingsApplyRunning && voiceDownloadJob==null)return;
         e.Cancel=true;
         if(!settingsApplyPending && !settingsApplyRunning && dictionaryJob==null && !checkingUpdates)SetStatus("操作仍在进行，完成后可以关闭窗口。");
       };
@@ -536,6 +536,7 @@ namespace Mason {
         if(e.Key==Key.Escape && modalResult!=null){
           e.Handled=true;
           if(dictionaryJob!=null && dictionaryJob.Dialog==modalResult.Task)CancelDictionaryUpdate(dictionaryJob);
+          else if(voiceDownloadJob!=null && voiceDownloadJob.Dialog==modalResult.Task)CancelVoiceDownload(voiceDownloadJob);
           else await Dismiss(false);
           return;
         }
@@ -1265,7 +1266,7 @@ namespace Mason {
       var body=new StackPanel();
       var notes=product.ContainsKey("release_notes")?product["release_notes"] as System.Collections.IList:null;
       if(notes==null || notes.Count==0)body.Children.Add(Text("暂无更新内容。",14,"muted"));
-      else foreach(object note in notes){var line=Text("• "+Convert.ToString(note),14,"text");line.VerticalAlignment=VerticalAlignment.Top;line.Margin=new Thickness(0,0,0,8);body.Children.Add(line);}
+      else foreach(object note in notes){var line=Text((notes.Count==1?String.Empty:"• ")+Convert.ToString(note),14,"text");line.VerticalAlignment=VerticalAlignment.Top;line.Margin=new Thickness(0,0,0,8);body.Children.Add(line);}
       await ShowModal("Mason "+version+" 更新内容",body,false,null,"关闭","text",64);
     }
     private Dictionary<string,object> ReadProjectInfo(){
@@ -1283,7 +1284,7 @@ namespace Mason {
       var notes=data.ContainsKey("release_notes")?data["release_notes"] as System.Collections.IList:null;
       if(notes!=null && notes.Count>0){
         var heading=Text("更新内容",14,"text");heading.FontWeight=FontWeights.SemiBold;heading.Margin=new Thickness(0,14,0,5);body.Children.Add(heading);
-        foreach(object note in notes){var line=Text("• "+Convert.ToString(note),13,"text");line.VerticalAlignment=VerticalAlignment.Top;line.Margin=new Thickness(0,3,0,0);body.Children.Add(line);}
+        foreach(object note in notes){var line=Text((notes.Count==1?String.Empty:"• ")+Convert.ToString(note),13,"text");line.VerticalAlignment=VerticalAlignment.Top;line.Margin=new Thickness(0,3,0,0);body.Children.Add(line);}
       }
       var hint=Text("下载完成后自动打开升级窗口，沿用当前安装位置。",13,"muted");hint.Margin=new Thickness(0,12,0,0);body.Children.Add(hint);
       if(await ShowModal("发现新版本",body,true,null,"立即更新","primary",112))await UpdateApplication(Convert.ToString(data["latest_version"]));
@@ -1577,6 +1578,7 @@ namespace Mason {
       foreach(var choice in inputMethodChoices)choice.IsEnabled=enabled;
       foreach(var choice in shuangpinChoices)choice.IsEnabled=enabled;
       foreach(var control in voiceControls)control.IsEnabled=enabled && Installed();
+      if(enabled && voiceDownloadJob!=null)RefreshVoiceDownloadButtons();
     }
 
     private async Task UpdateDictionary() {

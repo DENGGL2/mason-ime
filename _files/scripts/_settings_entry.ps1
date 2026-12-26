@@ -59,7 +59,9 @@ function Write-Atomic([string]$Path,[byte[]]$Data) {
     [IO.File]::WriteAllBytes($taskTemp,$Data)
     if(Test-Path -LiteralPath $Path){[IO.File]::Replace($taskTemp,$Path,($Path+'.mason-entry-replaced-'+[Guid]::NewGuid().ToString('N')))}else{[IO.File]::Move($taskTemp,$Path)}
 }
-$taskConfig=ConvertTo-Json -InputObject @{product='Mason';app_dir=$taskApp;version='2.4.4'} -Compress
+$taskVersionInfo=[Diagnostics.FileVersionInfo]::GetVersionInfo($taskSettings)
+$taskProductVersion='{0}.{1}.{2}' -f $taskVersionInfo.FileMajorPart,$taskVersionInfo.FileMinorPart,$taskVersionInfo.FileBuildPart
+$taskConfig=ConvertTo-Json -InputObject @{product='Mason';app_dir=$taskApp;version=$taskProductVersion} -Compress
 $taskMachine=[BitConverter]::ToUInt16($taskBytes,$taskPe+4)
 $taskArchitecture=if($taskMachine -eq 0x8664){'x64'}elseif($taskMachine -eq 0x14c){'x86'}else{throw '当前引擎架构未提供菜单更新入口。'}
 $taskMenuSource=Join-Path $taskResources ('native\'+$taskArchitecture+'\Mason.Menu.dll')

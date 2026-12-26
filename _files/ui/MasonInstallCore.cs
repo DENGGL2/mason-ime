@@ -59,7 +59,7 @@ namespace Mason.Install {
     void UpdateTrayMenu(InstallPlan plan,Action tick);
   }
   public static class InstallFiles {
-    public const string ProductVersion="2.5.0", DisplayVersion="2.5";
+    public const string ProductVersion="2.5.1", DisplayVersion="2.5.1";
     public const string EngineHash="cf509534a8f5f8af9c98ed7cbb8f135439f145a8cbe7e50ede42bb5b5ab45c29";
     public const string EngineUrl="https://github.com/rime/weasel/releases/download/0.17.4/weasel-0.17.4.0-installer.exe";
     public const string ReleaseApi="https://api.github.com/repos/gaboolic/rime-frost/releases/latest";
@@ -118,6 +118,10 @@ namespace Mason.Install {
     }
     public static string SystemOutputMode(string language){return Regex.IsMatch(language??"",@"^zh-(?:Hant(?:-|$)|TW$|HK$|MO$)",RegexOptions.IgnoreCase)?"Hant":"Hans";}
   }
+  // Only raised before any migration or file writes, so one immediate retry is safe.
+  public sealed class EngineBusyException : InvalidOperationException {
+    public EngineBusyException():base("输入法服务仍在运行。请暂停输入后点“重试”，安装程序会重新停止服务。"){}
+  }
   public sealed class WindowsInstallPlatform : IInstallPlatform,IInstallLayoutPlatform,ITrayMenuInstallPlatform {
     public bool IsAdministrator { get {return new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator);} }
     public string CurrentUserSid {get{return WindowsIdentity.GetCurrent().User.Value;}}
@@ -148,6 +152,9 @@ namespace Mason.Install {
       }return false;
     }
     public static int Run(string file,string arguments,Action tick,int seconds){
+      return Run(file,arguments,tick,seconds,null);
+    }
+    private static int Run(string file,string arguments,Action tick,int seconds,Action<int> checkFailure){
       var start=new ProcessStartInfo(file,arguments){UseShellExecute=false,CreateNoWindow=true,WindowStyle=ProcessWindowStyle.Hidden,WorkingDirectory=System.IO.Path.GetDirectoryName(file),RedirectStandardOutput=true,RedirectStandardError=true};MasonPaths.ConfigureLogs(start,start.WorkingDirectory);
       if(String.Equals(System.IO.Path.GetFileName(file),"powershell.exe",StringComparison.OrdinalIgnoreCase))start.EnvironmentVariables["PSModulePath"]=System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System),"WindowsPowerShell","v1.0","Modules")+";"+System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),"WindowsPowerShell","Modules");
       using(var process=Process.Start(start)){
@@ -155,6 +162,7 @@ namespace Mason.Install {
         // WaitForExit waits only for this process. Start-Process -Wait also waits for the resident engine it starts.
         while(!process.WaitForExit(400)){if(tick!=null)tick();if(watch.Elapsed.TotalSeconds>seconds){try{process.Kill();process.WaitForExit(5000);}catch{}throw new InvalidOperationException("此步骤等待超时，已停止本次操作。可以检查状态后重试。");}}
         // Native installers can pass redirected handles to a resident process. Do not wait forever for EOF from descendants.
+        if(process.ExitCode!=0 && checkFailure!=null)checkFailure(process.ExitCode);
         if(process.ExitCode!=0){string detail=errors.IsCompleted?errors.Result.Trim():"";if(detail.Length>1500)detail=detail.Substring(detail.Length-1500);throw new InvalidOperationException("操作未完成（代码 "+process.ExitCode+"）"+(String.IsNullOrWhiteSpace(detail)?"。":"："+detail));}
         return process.ExitCode;
       }
@@ -165,7 +173,7 @@ namespace Mason.Install {
       Run(installer,"/S /D="+target,tick,180);
     }
     public void RegisterEngine(InstallPlan plan,Action tick){Run(System.IO.Path.Combine(plan.EngineDir,"WeaselSetup.exe"),plan.Mode=="Hant"?"/t":"/s",tick,90);}
-    private static string RunningProcessFile(Process process){
+    internal static string RunningProcessFile(Process process){
       if(process.HasExited)return null;
       try{return process.MainModule.FileName;}
       catch(System.ComponentModel.Win32Exception){
@@ -196,8 +204,17 @@ namespace Mason.Install {
       string result=System.IO.Path.Combine(plan.RunDir,"layout-result-"+token+".json"),status=System.IO.Path.Combine(plan.RunDir,"layout-progress-"+token+".json");
       string powershell=System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System),"WindowsPowerShell","v1.0","powershell.exe");
       Run(powershell,"-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "+InstallFiles.Quote(script)+" -AppDir "+InstallFiles.Quote(plan.AppDir)+" -SourceDir "+InstallFiles.Quote(plan.SourceDir)+" -PreviousEngineDir "+InstallFiles.Quote(plan.EngineDir)+" -PreviousUserDir "+InstallFiles.Quote(plan.PreviousUserDir)+" -ResultPath "+InstallFiles.Quote(result)+" -ProgressPath "+InstallFiles.Quote(status),delegate{
-        if(tick!=null)tick();if(progress!=null && File.Exists(status)){try{progress(InstallFiles.Json.Deserialize<ProgressEvent>(File.ReadAllText(status,Encoding.UTF8)));}catch(IOException){}catch(ArgumentException){}}
-      },900);
+        if(tick!=null)tick();
+        if(progress!=null && File.Exists(status))try{
+          // The script atomically replaces the progress file while the window polls it.
+          using(var stream=new FileStream(status,FileMode.Open,FileAccess.Read,FileShare.Read|FileShare.Delete))
+          using(var reader=new StreamReader(stream,Encoding.UTF8))progress(InstallFiles.Json.Deserialize<ProgressEvent>(reader.ReadToEnd()));
+        }catch(IOException){}catch(ArgumentException){}
+      },900,delegate(int code){
+        // _migrate_layout.ps1 reserves these codes for its read-only process checks.
+        if(code==75)throw new EngineBusyException();
+        if(code==76)throw new InvalidOperationException("请先关闭麻绳设置窗口，再点“重试”。");
+      });
       var values=InstallFiles.Json.Deserialize<Dictionary<string,object>>(File.ReadAllText(result,Encoding.UTF8));
       string engine=Convert.ToString(values["engine_dir"]),user=Convert.ToString(values["user_dir"]);
       if(!InstallFiles.Same(engine,MasonPaths.Program(plan.AppDir)) || !InstallFiles.Same(user,MasonPaths.UserData(plan.AppDir)))throw new InvalidDataException("迁移结果目录不匹配。");
@@ -336,7 +353,7 @@ namespace Mason.Install {
         },delegate{plan.EngineDir=platform.FindEngine();return platform.EngineUsable(plan.EngineDir);});
         var layout=platform as IInstallLayoutPlatform;
         if(layout!=null)Step("layout","正在整理安装目录","迁移程序、个人词库、日志和备份",false,delegate{
-          StopForUpdate();layout.MigrateLayout(plan,delegate(ProgressEvent value){Emit("正在整理安装目录",value.Message,value.Percent,value.Bytes,value.TotalBytes,0,true);},Tick);
+          StopForUpdate(layout);
         },delegate{return layout.LayoutReady(plan);});
         Step("backup","正在备份","保存即将覆盖的文件",false,BackupAll,null);
         Step("files","正在写入文件","安装程序、词库和简繁设置",false,WriteFiles,null);
@@ -358,16 +375,28 @@ namespace Mason.Install {
       catch(Exception error){return new InstallResult {Message=error.Message,AppDir=plan.AppDir,UserDir=plan.UserDir,BackupDir=backupDir,Skipped=skipped.ToArray()};}
       finally {if(stopped && !String.IsNullOrWhiteSpace(plan.EngineDir)){try{platform.StartEngine(plan.EngineDir,null);}catch{}}}
     }
+    // Application updates are unpacked beneath the install's user-data cache; allow only that verified package shape.
+    private bool IsVerifiedUpdateStage(){
+      if(!plan.ApplicationUpdate)return false;
+      string cache=InstallFiles.Full(System.IO.Path.Combine(plan.UserDir,"更新缓存"));
+      string parent=System.IO.Path.GetDirectoryName(plan.SourceDir);
+      if(parent==null || !String.Equals(System.IO.Path.GetFileName(plan.SourceDir),"Mason",StringComparison.OrdinalIgnoreCase))return false;
+      parent=InstallFiles.Full(parent);
+      if(parent.Length<=cache.Length || !parent.StartsWith(cache+System.IO.Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase))return false;
+      InstallFiles.CheckLinks(plan.UserDir,plan.SourceDir);
+      return true;
+    }
     private void Prepare(){
       if(!platform.IsAdministrator)throw new InvalidOperationException("安装需要管理员权限，请重新点击安装按钮。");
       if(platform.CurrentUserSid!=plan.UserSid)throw new InvalidOperationException("请使用当前 Windows 用户确认管理员权限，以便把词库安装到正确的用户目录。");
       if(plan.Mode!="Hans" && plan.Mode!="Hant")throw new InvalidDataException("简繁选项无效。");
       plan.SourceDir=InstallFiles.Full(plan.SourceDir);plan.AppDir=InstallFiles.Full(plan.AppDir);plan.UserDir=InstallFiles.Full(plan.UserDir);
       if(platform is IInstallLayoutPlatform){if(String.IsNullOrWhiteSpace(plan.PreviousUserDir))plan.PreviousUserDir=plan.UserDir;plan.PreviousUserDir=InstallFiles.Full(plan.PreviousUserDir);plan.UserDir=MasonPaths.UserData(plan.AppDir);plan.LogDir=MasonPaths.Logs(plan.AppDir);plan.BackupRoot=MasonPaths.Backups(plan.AppDir);}
+      bool updateStage=IsVerifiedUpdateStage();
       foreach(string target in new[]{plan.AppDir,plan.UserDir}){
         if(target.Length<5 || InstallFiles.Same(target,System.IO.Path.GetPathRoot(target)) || InstallFiles.Same(target,Environment.GetFolderPath(Environment.SpecialFolder.Windows)) || InstallFiles.Same(target,Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)))throw new InvalidDataException("请选择专用安装文件夹。");
         bool inPlace=InstallFiles.Same(plan.SourceDir,plan.AppDir) && (InstallFiles.Same(target,plan.AppDir) || InstallFiles.Same(target,MasonPaths.UserData(plan.AppDir)));
-        if(!inPlace && (target.StartsWith(plan.SourceDir+"\\",StringComparison.OrdinalIgnoreCase) || plan.SourceDir.StartsWith(target+"\\",StringComparison.OrdinalIgnoreCase)))throw new InvalidDataException("安装目标和安装包不能互相包含。");
+        if(!inPlace && !updateStage && (target.StartsWith(plan.SourceDir+"\\",StringComparison.OrdinalIgnoreCase) || plan.SourceDir.StartsWith(target+"\\",StringComparison.OrdinalIgnoreCase)))throw new InvalidDataException("安装目标和安装包不能互相包含。");
         InstallFiles.CheckLinks(target,target);
       }
       if((InstallFiles.Same(plan.UserDir,plan.AppDir) || plan.UserDir.StartsWith(plan.AppDir+"\\",StringComparison.OrdinalIgnoreCase)) && !InstallFiles.Same(plan.UserDir,MasonPaths.UserData(plan.AppDir)))throw new InvalidDataException("请选择独立的词库目录或安装目录内的用户数据文件夹。");
@@ -383,7 +412,10 @@ namespace Mason.Install {
       string user=System.IO.Path.Combine(OriginalUserDir,"user.yaml");if(File.Exists(user))SelectSchema(File.ReadAllText(user,Encoding.UTF8));
       Directory.CreateDirectory(plan.RunDir);backupDir=System.IO.Path.Combine(MasonPaths.Backups(plan.AppDir),DateTime.Now.ToString("yyyyMMdd-HHmmss")+"-"+Guid.NewGuid().ToString("N").Substring(0,6));
       try{string scope=@"Local\Mason.UpdateWatcher."+plan.UserSid;using(var stop=EventWaitHandle.OpenExisting(scope+".Stop")){stop.Set();using(var stopped=EventWaitHandle.OpenExisting(scope+".Stopped")){if(!stopped.WaitOne(5000))throw new InvalidOperationException("更新检查尚未退出，请稍后重试安装。");}}}catch(WaitHandleCannotBeOpenedException){}
-      foreach(var process in Process.GetProcessesByName("Mason.Settings"))using(process){try{if(InstallFiles.Same(process.MainModule.FileName,MasonPaths.RuntimeFile(plan.AppDir,"ui","Mason.Settings.exe")))throw new InvalidOperationException("请先关闭麻绳设置窗口，再重试安装。");}catch(System.ComponentModel.Win32Exception){}}
+      foreach(var process in Process.GetProcessesByName("Mason.Settings"))using(process){
+        try{if(InstallFiles.Same(WindowsInstallPlatform.RunningProcessFile(process),MasonPaths.RuntimeFile(plan.AppDir,"ui","Mason.Settings.exe")))throw new InvalidOperationException("请先关闭麻绳设置窗口，再重试安装。");}
+        catch(System.ComponentModel.Win32Exception){}
+      }
       // Engine setup can create or change user configuration before the payload is applied.
       // Save these specific files first, then restore preferences after setup stops its service.
       foreach(string name in new[]{"default.custom.yaml","rime_frost.custom.yaml","weasel.custom.yaml","user.yaml","custom_phrase.txt"}){
@@ -410,8 +442,31 @@ namespace Mason.Install {
     private List<CopyItem> CloudItems(){
       return new List<CopyItem>(); // Cloud candidates use the bundled background worker.
     }
-    private void StopForUpdate(){
-      if(stopCompleted)return;stopped=true;platform.StopEngine(plan.EngineDir,Tick);stopCompleted=true;
+    private void StopForUpdate(IInstallLayoutPlatform layout=null){
+      // Windows can restart the IME between shutdown and the migration script's process check.
+      // Verify again on every manual retry, before backup, and before replacing files.
+      string stepMessage=state.Message;
+      for(int attempt=0;;attempt++){
+        try{
+          if(!stopCompleted || platform.EngineRunning(plan.EngineDir)){
+            stopped=true;stopCompleted=false;
+            Emit(state.Title,"正在停止输入法服务…",null,0,0,0,true);
+            platform.StopEngine(plan.EngineDir,Tick);
+            if(platform.EngineRunning(plan.EngineDir))throw new EngineBusyException();
+            stopCompleted=true;
+            Emit(state.Title,stepMessage,null,0,0,0,true);
+          }
+          if(layout!=null)layout.MigrateLayout(plan,delegate(ProgressEvent value){
+            Emit("正在整理安装目录",value.Message,value.Percent,value.Bytes,value.TotalBytes,0,true);
+          },Tick);
+          return;
+        }catch(EngineBusyException){
+          stopCompleted=false;
+          if(attempt!=0)throw;
+          Emit(state.Title,"输入法服务仍在运行，正在重新停止服务…",null,0,0,0,true);
+          Thread.Sleep(250);
+        }
+      }
     }
     private void BackupAll(){
       StopForUpdate();Directory.CreateDirectory(backupDir);
@@ -426,6 +481,7 @@ namespace Mason.Install {
       Emit("正在备份",records.Count==0?"没有需要覆盖的旧文件":"已备份 "+records.Count+" 个文件",100,done,total,0,true);
     }
     private void WriteFiles(){
+      StopForUpdate();
       var items=Items();totalCopy=items.Sum(x=>x.Bytes);copied=0;Directory.CreateDirectory(plan.AppDir);Directory.CreateDirectory(plan.UserDir);
       foreach(var item in items){CopyAtomic(item.Source,item.Target,delegate(long delta){copied+=delta;Emit("正在写入文件",item.Group=="词库"?"写入麻绳词库":"安装程序文件",totalCopy>0?100.0*copied/totalCopy:100,copied,totalCopy,0,false);});if(InstallFiles.Hash(item.Source)!=InstallFiles.Hash(item.Target))throw new IOException("写入文件校验失败："+item.Relative);}
       if(plan.ApplicationUpdate && plan.ExistingComplete){if(!File.Exists(InstallFiles.Child(plan.UserDir,"rime_frost.dict.yaml")) || !File.Exists(InstallFiles.Child(plan.UserDir,"rime.lua")))throw new InvalidDataException("现有词库配置不完整，请重新下载安装包。");ConfigureUserSchema();return;}

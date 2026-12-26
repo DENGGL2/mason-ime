@@ -28,8 +28,8 @@ using IOPath=System.IO.Path;
 [assembly: AssemblyTitle("Mason输入法 · 安装")]
 [assembly: AssemblyProduct("Mason")]
 [assembly: AssemblyDescription("Mason输入法安装与更新")]
-[assembly: AssemblyVersion("2.5.0.0")]
-[assembly: AssemblyFileVersion("2.5.0.0")]
+[assembly: AssemblyVersion("2.5.1.0")]
+[assembly: AssemblyFileVersion("2.5.1.0")]
 
 namespace Mason.Install {
   // The same parameters used by Mason.Settings, checked against FlClash v0.9.3.
@@ -147,7 +147,20 @@ namespace Mason.Install {
       return plan.Mode;
     }
     private async Task StartApplicationUpgrade(){
-      try{if(callerPid>0){await Task.Run(delegate{Process caller=null;try{caller=Process.GetProcessById(callerPid);}catch(ArgumentException){return;}using(caller){if(caller.HasExited)return;string expected=MasonPaths.RuntimeFile(Plan.AppDir,"ui","Mason.Settings.exe");try{if(!InstallFiles.Same(caller.MainModule.FileName,expected))throw new InvalidDataException("升级发起窗口与当前安装不匹配。");}catch(Win32Exception){if(caller.HasExited)return;throw;}if(!caller.WaitForExit(15000))throw new InvalidOperationException("请先关闭旧设置窗口，再重试升级。");}});}if(IsVisible)StartInstall();}
+      try{
+        if(callerPid>0)await Task.Run(delegate{
+          Process caller;
+          try{caller=Process.GetProcessById(callerPid);}catch(ArgumentException){return;}
+          using(caller){
+            string actual=WindowsInstallPlatform.RunningProcessFile(caller);
+            if(actual==null)return;
+            if(!InstallFiles.Same(actual,MasonPaths.RuntimeFile(Plan.AppDir,"ui","Mason.Settings.exe")))
+              throw new InvalidDataException("升级发起窗口与当前安装不匹配。");
+            if(!caller.WaitForExit(15000))throw new InvalidOperationException("请先关闭旧设置窗口，再重试升级。");
+          }
+        });
+        if(IsVisible)StartInstall();
+      }
       catch(Exception error){ShowResult(new InstallResult {Message=error.Message,AppDir=Plan.AppDir,UserDir=Plan.UserDir});}
     }
     public Color Color(string name){bool isDark=theme=="dark" || (theme=="system" && dark);var values=isDark?new Dictionary<string,string>{{"bg","#171717"},{"surface","#242424"},{"soft","#2D2D2D"},{"text","#EFEFEF"},{"muted","#BDBDBD"},{"line","#424242"},{"outline","#A8A8A8"},{"primary","#E6E6E6"},{"onPrimary","#171717"},{"selected","#454545"},{"error","#FFB4AB"},{"transparent","#00000000"}}:new Dictionary<string,string>{{"bg","#F9F9F9"},{"surface","#F3F3F3"},{"soft","#EFEFEF"},{"text","#202020"},{"muted","#555555"},{"line","#E0E0E0"},{"outline","#5C5C5C"},{"primary","#202020"},{"onPrimary","#FFFFFF"},{"selected","#D5D5D5"},{"error","#B3261E"},{"transparent","#00000000"}};return (Color)ColorConverter.ConvertFromString(values[name]);}
@@ -279,7 +292,22 @@ namespace Mason.Install {
         if(worker!=null && worker.HasExited)ShowResult(new InstallResult {Message="安装进程已退出，尚未收到完成结果。请重新安装，已生成的备份会保留。",AppDir=Plan.AppDir,UserDir=Plan.UserDir});else if(elapsed!=null)elapsed.Text="已用时 "+Time(watch.Elapsed);
       }catch(IOException){}catch(Exception error){if(description!=null)description.Text="正在读取安装状态："+error.Message;}
     }
-    private void Send(string action){if(current==null || String.IsNullOrWhiteSpace(logDir))return;InstallFiles.AtomicText(IOPath.Combine(logDir,"control.json"),InstallFiles.Json.Serialize(new ControlMessage {OperationId=current.OperationId,Action=action,Nonce=Guid.NewGuid().ToString("N")}));}
+    private void Send(string action){
+      if(current==null || String.IsNullOrWhiteSpace(logDir))return;
+      try{
+        InstallFiles.AtomicText(IOPath.Combine(logDir,"control.json"),InstallFiles.Json.Serialize(new ControlMessage {OperationId=current.OperationId,Action=action,Nonce=Guid.NewGuid().ToString("N")}));
+      }catch(IOException){ControlWriteFailed();}
+      catch(UnauthorizedAccessException){ControlWriteFailed();}
+    }
+    private void ControlWriteFailed(){
+      closeAfterCancel=false;
+      description.Text="未能发送操作。请检查安装记录目录的写入权限，再试一次。";
+      description.Foreground=B("error");
+      if(current.NeedsAttention && current.CanSkip){
+        current.Error=description.Text;
+        ShowAttention(current);
+      }
+    }
     private void OnClosing(object sender,CancelEventArgs e){if(!busy)return;e.Cancel=true;if(current!=null && current.CanCancel){closeAfterCancel=true;Send("cancel");}else if(description!=null)description.Text="当前正在写入或注册，完成此步骤后可以关闭。";}
     private void OpenSettings(){string path=MasonPaths.RuntimeFile(result.AppDir,"ui","Mason.Settings.exe");try{Process.Start(new ProcessStartInfo(path){UseShellExecute=false,CreateNoWindow=true,WorkingDirectory=IOPath.GetDirectoryName(path)});}catch(Exception error){description.Text=error.Message;}}
     public void Capture(string name){
@@ -296,12 +324,23 @@ namespace Mason.Install {
       if(args.Length==2 && args[0]=="--worker")return Worker(args[1]);
       try{var app=new Application {ShutdownMode=ShutdownMode.OnMainWindowClose};app.Run(new InstallerWindow(args));return 0;}catch(Exception error){System.Windows.MessageBox.Show(error.Message,"Mason输入法 · 安装");return 1;}
     }
+    private static ControlMessage ReadControl(string path){
+      if(!File.Exists(path))return null;
+      try{
+        // The window atomically replaces this file when another command arrives.
+        using(var stream=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read|FileShare.Delete))
+        using(var reader=new StreamReader(stream,Encoding.UTF8))return InstallFiles.Json.Deserialize<ControlMessage>(reader.ReadToEnd());
+      }catch(IOException){return null;}
+      catch(ArgumentException){return null;}
+      catch(InvalidOperationException){return null;}
+    }
     private static int Worker(string runDir){
       try {runDir=InstallFiles.Full(runDir);var plan=InstallFiles.Json.Deserialize<InstallPlan>(File.ReadAllText(IOPath.Combine(runDir,"plan.json"),Encoding.UTF8));
         if(!InstallFiles.Same(plan.SourceDir,AppDomain.CurrentDomain.BaseDirectory) || !InstallFiles.Same(plan.RunDir,runDir))throw new InvalidDataException("安装任务来源不匹配。");
         InstallResult result;
         using(var stream=new FileStream(IOPath.Combine(runDir,"events.jsonl"),FileMode.CreateNew,FileAccess.Write,FileShare.ReadWrite))using(var writer=new StreamWriter(stream,new UTF8Encoding(false)) {AutoFlush=true}){
-          var install=new CoreInstaller(plan,new WindowsInstallPlatform(),delegate(ProgressEvent value){lock(writer){writer.WriteLine(InstallFiles.Json.Serialize(value));}},delegate{string path=IOPath.Combine(runDir,"control.json");try{return File.Exists(path)?InstallFiles.Json.Deserialize<ControlMessage>(File.ReadAllText(path,Encoding.UTF8)):null;}catch{return null;}});
+          string controlPath=IOPath.Combine(runDir,"control.json");
+          var install=new CoreInstaller(plan,new WindowsInstallPlatform(),delegate(ProgressEvent value){lock(writer){writer.WriteLine(InstallFiles.Json.Serialize(value));}},delegate{return ReadControl(controlPath);});
           result=install.Run();InstallFiles.AtomicText(IOPath.Combine(runDir,"result.json"),InstallFiles.Json.Serialize(result));
         }
         if(result.Ok){string target=IOPath.Combine(MasonPaths.Logs(plan.AppDir),"安装记录",IOPath.GetFileName(runDir));if(!InstallFiles.Same(runDir,target)){Directory.CreateDirectory(target);foreach(string file in Directory.GetFiles(runDir,"*.json").Concat(Directory.GetFiles(runDir,"*.jsonl"))){string saved=IOPath.Combine(target,IOPath.GetFileName(file));InstallFiles.AtomicText(saved,File.ReadAllText(file,Encoding.UTF8));}}}

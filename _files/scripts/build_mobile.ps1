@@ -38,7 +38,7 @@ foreach ($library in @('PresentationFramework.dll', 'PresentationCore.dll', 'Win
     $compile += '/r:' + (Join-Path $framework ('WPF/' + $library))
 }
 foreach ($source in @('MasonMobileProgram.cs', 'MasonMobileTransport.cs', 'MasonMobileTarget.cs', 'MasonMobileLaunch.cs',
-                      'MasonVoiceTarget.cs', 'MasonVoiceOptions.cs', 'MasonPaths.cs')) {
+                      'MasonVoiceTarget.cs', 'MasonVoiceOptions.cs', 'MasonVoiceKeyboardHook.cs', 'MasonPaths.cs')) {
     $compile += Join-Path $ui $source
 }
 & (Join-Path $framework 'csc.exe') @compile

@@ -8,6 +8,7 @@ using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Shapes;
@@ -17,7 +18,23 @@ using Mason.Common;
 namespace Mason {
   public sealed partial class SettingsWindow {
     private readonly List<Control> voiceControls = new List<Control>();
+    // Controls the title-bar shortcut only. Paired devices still use the mobile receiver.
+    private static readonly bool ShowMobilePairingButton = false;
     private static readonly Color VoiceConnectedColor = Color.FromRgb(0x27, 0xA4, 0x61);
+    private VoiceDownloadJob voiceDownloadJob;
+    private SettingsButton voicePackDownloadButton, voicePackProgressButton;
+    private SettingsButton senseVoiceDownloadButton, xasrDownloadButton, senseVoiceProgressButton, xasrProgressButton;
+    private Action refreshVoiceFinalizer;
+
+    private sealed class VoiceDownloadJob {
+      public string Model, Name;
+      public bool VoicePack, Background, CancelRequested, HoldsBusy;
+      public readonly CancellationTokenSource Cancellation = new CancellationTokenSource();
+      public UpdateProgressView View;
+      public Task<bool> Dialog;
+      public SettingsButton CancelButton;
+      public Dictionary<string, object> Progress;
+    }
 
     private void BuildVoice() {
       RefreshVoice(SectionCard(10));
@@ -25,15 +42,30 @@ namespace Mason {
 
     private void RefreshVoice(StackPanel content) {
       voiceControls.Clear();
+      voicePackDownloadButton = null;
+      voicePackProgressButton = null;
+      senseVoiceDownloadButton = null;
+      xasrDownloadButton = null;
+      senseVoiceProgressButton = null;
+      xasrProgressButton = null;
+      refreshVoiceFinalizer = null;
       content.Children.Clear();
       if (VoiceOptions.FindModelDirectory(rimeDir) == null) {
         CardHeading(content, "语音输入");
         content.Children.Add(Text("通过麦克风语音转文字", 14, "muted"));
-        var download = SectionAction("下载", async delegate { await DownloadVoicePack(content); });
-        download.Margin = new Thickness(0, 12, 0, 0);
-        download.IsEnabled = !Busy && Installed();
-        voiceControls.Add(download);
-        content.Children.Add(download);
+        voicePackDownloadButton = SectionAction("下载", async delegate { await DownloadVoicePack(content); });
+        voicePackProgressButton = SectionAction("下载中", delegate { OpenVoiceDownloadProgress(voiceDownloadJob); });
+        voicePackProgressButton.ToolTip = "点击查看语音包下载进度";
+        voicePackDownloadButton.Margin = new Thickness(0, 12, 0, 0);
+        voicePackProgressButton.Margin = new Thickness(0, 12, 0, 0);
+        voicePackDownloadButton.IsEnabled = !Busy && Installed();
+        bool downloading = VoiceDownloadMatches(null, true);
+        voicePackDownloadButton.Visibility = downloading ? Visibility.Collapsed : Visibility.Visible;
+        voicePackProgressButton.Visibility = downloading && voiceDownloadJob.Background ? Visibility.Visible : Visibility.Collapsed;
+        voicePackProgressButton.IsEnabled = downloading && voiceDownloadJob.Background;
+        voiceControls.Add(voicePackDownloadButton);
+        content.Children.Add(voicePackDownloadButton);
+        content.Children.Add(voicePackProgressButton);
         return;
       }
 
@@ -47,10 +79,13 @@ namespace Mason {
       title.FontWeight = FontWeights.SemiBold;
       title.Margin = new Thickness(0, 0, 10, 0);
       var microphone = MicrophoneStatus();
-      var phone = MobilePairingStatus();
       heading.Children.Add(title);
       heading.Children.Add(microphone);
-      heading.Children.Add(phone);
+      if (ShowMobilePairingButton) {
+        var phone = MobilePairingStatus();
+        heading.Children.Add(phone);
+        voiceControls.Add(phone);
+      }
       row.Children.Add(heading);
       content.Children.Add(row);
       content.Children.Add(Text("用本机麦克风听写普通话，结束后将文字填入当前输入框。", 14, "muted"));
@@ -69,7 +104,7 @@ namespace Mason {
         var choice = trigger;
         string label = choice == VoiceTrigger.Tap ? "短按切换" : "按住说话";
         var button = Btn(label, delegate {
-          var next = new VoiceOptions(options.Enabled, choice, options.Key, options.Modifiers);
+          var next = options.WithTrigger(choice);
           if (choice != options.Trigger && ApplyVoice(options, next)) { options = next; refresh(); }
         }, 112, "secondary", null, options.Trigger == choice, 40);
         AutomationProperties.SetName(button, "语音输入 " + label);
@@ -90,17 +125,109 @@ namespace Mason {
       shortcutValue.Margin = new Thickness(12, 0, 0, 0);
       keys.Children.Add(shortcutValue);
       content.Children.Add(keys);
+      if (VoiceDownloadMatches(null, true)) {
+        voicePackProgressButton = SectionAction("语音包下载中", delegate { OpenVoiceDownloadProgress(voiceDownloadJob); });
+        voicePackProgressButton.ToolTip = "点击查看语音包下载进度";
+        voicePackProgressButton.Margin = new Thickness(0, 10, 0, 0);
+        voicePackProgressButton.Visibility = voiceDownloadJob.Background ? Visibility.Visible : Visibility.Collapsed;
+        voicePackProgressButton.IsEnabled = voiceDownloadJob.Background;
+        content.Children.Add(voicePackProgressButton);
+      }
+
+      content.Children.Add(new Border { Height = 1, Background = BrushOf("line"), Margin = new Thickness(0, 18, 0, 16) });
+      CardHeading(content, "识别模式");
+      content.Children.Add(Text("可多选组合：Paraformer 实时转写，离线模型在结束后识别整段语音，并按结果一致度确定文本。", 14, "muted"));
+      var finalizerChoices = new WrapPanel { Margin = new Thickness(0, 10, 0, 4) };
+      var finalizerButtons = new Dictionary<string, SettingsButton>();
+      Action refreshFinalizer = null;
+      var finalizerStatus = Text("", 13, "muted");
+      finalizerStatus.Margin = new Thickness(0, 0, 0, 8);
+      Action<string> toggleRecognizer = delegate(string model) {
+        if (Busy || voiceDownloadJob != null) return;
+        var next = options.WithRecognizer(model, !options.UsesRecognizer(model));
+        if (!next.HasAnyRecognizer) {
+          finalizerStatus.Text = "至少保留一种识别模式。";
+          finalizerStatus.Visibility = Visibility.Visible;
+          return;
+        }
+        if (ApplyVoice(options, next)) { options = next; refresh(); refreshFinalizer(); }
+      };
+      foreach (var choice in new[] {
+        new { Key = VoiceOptions.Paraformer, Label = "流式 Paraformer", Width = 126.0 },
+        new { Key = VoiceOptions.SenseVoice, Label = "SenseVoice 校正", Width = 132.0 },
+        new { Key = VoiceOptions.Xasr, Label = "X-ASR 定稿", Width = 108.0 }
+      }) {
+        var model = choice.Key;
+        var button = Btn(choice.Label, delegate { toggleRecognizer(model); }, choice.Width,
+          "secondary", null, options.UsesRecognizer(model), 40);
+        button.Margin = new Thickness(0, 0, 8, 0);
+        finalizerButtons.Add(model, button);
+        finalizerChoices.Children.Add(button);
+        voiceControls.Add(button);
+      }
+      content.Children.Add(finalizerChoices);
+      content.Children.Add(finalizerStatus);
+      senseVoiceDownloadButton = SectionAction("下载 SenseVoice", async delegate { await DownloadVoiceFinalizer(content, VoiceOptions.SenseVoice); });
+      xasrDownloadButton = SectionAction("下载 X-ASR", async delegate { await DownloadVoiceFinalizer(content, VoiceOptions.Xasr); });
+      senseVoiceProgressButton = SectionAction("下载中", delegate { OpenVoiceDownloadProgress(voiceDownloadJob); });
+      xasrProgressButton = SectionAction("下载中", delegate { OpenVoiceDownloadProgress(voiceDownloadJob); });
+      senseVoiceProgressButton.ToolTip = "点击查看 SenseVoice 下载进度";
+      xasrProgressButton.ToolTip = "点击查看 X-ASR 下载进度";
+      senseVoiceDownloadButton.Margin = new Thickness(0, 0, 0, 8);
+      xasrDownloadButton.Margin = new Thickness(0, 0, 0, 8);
+      senseVoiceProgressButton.Margin = new Thickness(0, 0, 0, 8);
+      xasrProgressButton.Margin = new Thickness(0, 0, 0, 8);
+      content.Children.Add(senseVoiceDownloadButton);
+      content.Children.Add(senseVoiceProgressButton);
+      content.Children.Add(xasrDownloadButton);
+      content.Children.Add(xasrProgressButton);
+      voiceControls.Add(senseVoiceDownloadButton);
+      voiceControls.Add(xasrDownloadButton);
+      refreshFinalizer = delegate {
+        foreach (var choice in finalizerButtons) {
+          choice.Value.SetSelected(options.UsesRecognizer(choice.Key));
+          choice.Value.IsEnabled = !Busy && voiceDownloadJob == null && Installed();
+        }
+        bool senseVoiceReady = VoiceOptions.FindFinalizerDirectory(rimeDir, VoiceOptions.SenseVoice) != null;
+        bool xasrReady = VoiceOptions.FindFinalizerDirectory(rimeDir, VoiceOptions.Xasr) != null;
+        bool senseVoiceDownloading = VoiceDownloadMatches(VoiceOptions.SenseVoice, false);
+        bool xasrDownloading = VoiceDownloadMatches(VoiceOptions.Xasr, false);
+        senseVoiceDownloadButton.Visibility = options.UsesSenseVoice && !senseVoiceReady && !senseVoiceDownloading
+          ? Visibility.Visible : Visibility.Collapsed;
+        xasrDownloadButton.Visibility = options.UsesXasr && !xasrReady && !xasrDownloading
+          ? Visibility.Visible : Visibility.Collapsed;
+        senseVoiceProgressButton.Visibility = options.UsesSenseVoice && !senseVoiceReady &&
+          senseVoiceDownloading && voiceDownloadJob.Background ? Visibility.Visible : Visibility.Collapsed;
+        xasrProgressButton.Visibility = options.UsesXasr && !xasrReady &&
+          xasrDownloading && voiceDownloadJob.Background ? Visibility.Visible : Visibility.Collapsed;
+        senseVoiceProgressButton.IsEnabled = senseVoiceDownloading && voiceDownloadJob.Background;
+        xasrProgressButton.IsEnabled = xasrDownloading && voiceDownloadJob.Background;
+        var status = new List<string>();
+        if (options.UsesSenseVoice && !senseVoiceReady) status.Add(senseVoiceDownloading
+          ? "SenseVoice 正在下载；可点「下载中」查看进度。"
+          : "SenseVoice 尚未下载（约 163 MB）；下载后可参与定稿。");
+        if (options.UsesXasr && !xasrReady) status.Add(xasrDownloading
+          ? "X-ASR 正在下载；可点「下载中」查看进度。"
+          : "X-ASR 尚未下载（约 136 MB）；下载后可参与定稿。");
+        if (!options.HasAnyRecognizer) status.Add("至少保留一种识别模式。");
+        finalizerStatus.Text = String.Join(Environment.NewLine, status.ToArray());
+        finalizerStatus.Visibility = status.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+        senseVoiceDownloadButton.IsEnabled = !Busy && Installed();
+        xasrDownloadButton.IsEnabled = !Busy && Installed();
+      };
+      refreshVoiceFinalizer = refreshFinalizer;
+
       voiceControls.Add(change);
       voiceControls.Add(toggle);
       voiceControls.Add(microphone);
-      voiceControls.Add(phone);
       foreach (var control in voiceControls) control.IsEnabled = !Busy && Installed();
       refresh();
+      refreshFinalizer();
 
       bool restoring = false;
       RoutedEventHandler changed = delegate {
         if (restoring) return;
-        var next = new VoiceOptions(toggle.IsChecked == true, options.Trigger, options.Key, options.Modifiers);
+        var next = options.WithEnabled(toggle.IsChecked == true);
         if (ApplyVoice(options, next)) options = next;
         else {
           restoring = true;
@@ -113,61 +240,168 @@ namespace Mason {
     }
 
     private async Task DownloadVoicePack(StackPanel content) {
+      if (voiceDownloadJob != null) { OpenVoiceDownloadProgress(voiceDownloadJob); return; }
+      await DownloadVoiceAsset(content, null, true);
+    }
+
+    private async Task DownloadVoiceFinalizer(StackPanel content, string model) {
+      if (voiceDownloadJob != null) { OpenVoiceDownloadProgress(voiceDownloadJob); return; }
+      await DownloadVoiceAsset(content, model, false);
+    }
+
+    private async Task DownloadVoiceAsset(StackPanel content, string model, bool voicePack) {
       if (Busy || !ready || !Installed() || modalResult != null) return;
       if (!Environment.Is64BitOperatingSystem) {
-        await Info("语音包暂不可用", "普通话离线语音包需要 64 位 Windows。");
+        await Info(voicePack ? "语音包暂不可用" : "模型暂不可用",
+          voicePack ? "普通话离线语音包需要 64 位 Windows。" : "离线校正模型需要 64 位 Windows。");
         return;
       }
       await FlushQueuedSettings();
       if (Busy || !Installed() || modalResult != null) return;
-      if (VoiceOptions.FindModelDirectory(rimeDir) != null) {
+      if (voicePack ? VoiceOptions.FindModelDirectory(rimeDir) != null
+                    : VoiceOptions.FindFinalizerDirectory(rimeDir, model) != null) {
         RefreshVoice(content);
         return;
       }
 
-      bool retry;
-      do {
-        retry = false;
-        Busy = true;
-        EnableDictionaryControls(false);
-        string failure = null;
-        bool canceled;
-        using (var cancellation = new CancellationTokenSource()) {
-          updateCancellation = cancellation;
-          var progress = new UpdateProgressView(this, "正在准备语音包…");
-          var modal = ShowModal("下载语音包", progress.Body, true, null, confirmText: null);
-          var opening = Task.Delay(Motion.Enabled ? Motion.DialogMs : 0);
-          try {
-            var result = await backend.RunEvents("download_voice_pack", null, item => Dispatcher.BeginInvoke(new Action(delegate {
-              if (updateCancellation == cancellation && !cancellation.IsCancellationRequested && !modalClosing)
-                progress.Report(item);
-            })), cancellation.Token);
-            if (!Convert.ToBoolean(result["ok"])) throw new InvalidOperationException(Convert.ToString(result["message"]));
-          } catch (OperationCanceledException) { }
-            catch (Exception error) { failure = error.Message; }
-          await opening;
-          canceled = cancellation.IsCancellationRequested;
-          updateCancellation = null;
-          if (modalResult != null) await Dismiss(!canceled && failure == null);
-          await modal;
-        }
+      var job = new VoiceDownloadJob {
+        Model = model,
+        Name = voicePack ? "语音包" : (model == VoiceOptions.SenseVoice ? "SenseVoice 模型" : "X-ASR 模型"),
+        VoicePack = voicePack,
+        HoldsBusy = true
+      };
+      voiceDownloadJob = job;
+      Busy = true;
+      EnableDictionaryControls(false);
+      SetVoiceControlsEnabled(false);
+      HideNotice();
+      OpenVoiceDownloadProgress(job);
 
+      string failure = null;
+      bool canceled = false;
+      try {
+        string action = voicePack ? "download_voice_pack" : "download_voice_model";
+        object payload = voicePack ? null : (object)new Dictionary<string, object> { { "model", model } };
+        var result = await backend.RunEvents(action, payload, item => Dispatcher.BeginInvoke(new Action(delegate {
+          if (voiceDownloadJob != job || (job.CancelRequested && Convert.ToString(item["phase"]) != "cancel")) return;
+          job.Progress = item;
+          if (!job.Background && job.View != null) job.View.Report(item);
+        })), job.Cancellation.Token);
+        if (!Convert.ToBoolean(result["ok"])) failure = Convert.ToString(result["message"]);
+      } catch (OperationCanceledException) { canceled = true; }
+        catch (Exception error) { failure = error.Message; }
+
+      bool readyNow = voicePack
+        ? VoiceOptions.FindModelDirectory(rimeDir) != null
+        : VoiceOptions.FindFinalizerDirectory(rimeDir, model) != null;
+      if (!readyNow && !canceled && String.IsNullOrWhiteSpace(failure))
+        failure = "下载结束，但模型文件未通过完整性检查。";
+      bool foreground = !job.Background && modalResult != null && job.Dialog == modalResult.Task;
+      if (job.CancelButton != null) job.CancelButton.IsEnabled = false;
+      if (modalResult != null && job.Dialog == modalResult.Task) {
+        await Dismiss(readyNow);
+        await job.Dialog;
+      }
+
+      voiceDownloadJob = null;
+      job.Cancellation.Dispose();
+      if (job.HoldsBusy) {
         Busy = false;
         EnableDictionaryControls(true);
-        if (VoiceOptions.FindModelDirectory(rimeDir) != null) {
-          RefreshVoice(content);
-          PruneButtons();
-          ShowNotice("语音包下载完成");
-          if (VoiceOptions.Read(rimeDir).Enabled && !VoiceOptions.IsRunning(rimeDir)) {
-            try { VoiceOptions.Start(appDir); }
-            catch (Exception error) { ShowNotice("语音包已就绪，听写启动未完成。 " + error.Message); }
-          }
-          return;
+        SetVoiceControlsEnabled(true);
+      }
+      RefreshVoice(content);
+      PruneButtons();
+
+      if (readyNow) {
+        ShowNotice(voicePack ? "语音包下载完成" : (model == VoiceOptions.SenseVoice ? "SenseVoice 模型已就绪" : "X-ASR 模型已就绪"));
+        if (voicePack && VoiceOptions.Read(rimeDir).Enabled && !VoiceOptions.IsRunning(rimeDir)) {
+          try { VoiceOptions.Start(appDir); }
+          catch (Exception error) { ShowNotice("语音包已就绪，听写启动未完成。 " + error.Message); }
         }
-        if (!canceled)
-          retry = await ShowModal("下载未完成", Text(failure ?? "语音包尚未就绪，请重试。", 14, "text"),
-            true, null, "重试", "primary", 88);
-      } while (retry);
+        return;
+      }
+      if (canceled) { ShowNotice(voicePack ? "已取消语音包下载" : "已取消" + (model == VoiceOptions.SenseVoice ? " SenseVoice" : " X-ASR") + " 下载"); return; }
+
+      if (String.IsNullOrWhiteSpace(failure)) failure = voicePack ? "语音包尚未就绪，请重试。" : "模型尚未就绪，请重试。";
+      if (foreground) {
+        bool retry = await ShowModal(voicePack ? "语音包下载未完成" : "模型下载未完成", Text(failure, 14, "text"),
+          true, null, "重试", "primary", 88);
+        if (retry) await DownloadVoiceAsset(content, model, voicePack);
+      } else {
+        string name = voicePack ? "语音包" : (model == VoiceOptions.SenseVoice ? "SenseVoice 模型" : "X-ASR 模型");
+        ShowNotice(name + "下载未完成 · " + failure.Split('\n')[0]);
+      }
+    }
+
+    private void OpenVoiceDownloadProgress(VoiceDownloadJob job) {
+      if (job == null || job != voiceDownloadJob || modalResult != null) return;
+      if (!job.HoldsBusy && Busy) {
+        ShowNotice("有其他操作正在进行，完成后可查看下载进度");
+        return;
+      }
+      if (!job.HoldsBusy) {
+        job.HoldsBusy = true;
+        Busy = true;
+        EnableDictionaryControls(false);
+        SetVoiceControlsEnabled(false);
+      }
+      job.Background = false;
+      RefreshVoiceDownloadButtons();
+      job.View = new UpdateProgressView(this, "正在准备 " + job.Name + "…");
+      if (job.Progress != null) job.View.Report(job.Progress);
+      job.Dialog = ShowModal("正在下载 " + job.Name, job.View.Body, false, null, confirmText: null, configureActions: actions => {
+        job.CancelButton = Btn(job.CancelRequested ? "正在取消" : "取消", delegate { CancelVoiceDownload(job); }, 64, "text", null, false, 40);
+        job.CancelButton.IsEnabled = !job.CancelRequested;
+        actions.Children.Add(job.CancelButton);
+        var background = Btn("后台下载", async delegate {
+          if (job.CancelRequested || voiceDownloadJob != job) return;
+          job.Background = true;
+          if (job.HoldsBusy) {
+            job.HoldsBusy = false;
+            Busy = false;
+            EnableDictionaryControls(true);
+            SetVoiceControlsEnabled(true);
+          }
+          RefreshVoiceDownloadButtons();
+          await Dismiss(true);
+        }, 108, "secondary", null, false, 40);
+        background.Margin = new Thickness(8, 0, 0, 0);
+        background.IsEnabled = !job.CancelRequested;
+        actions.Children.Add(background);
+      });
+    }
+
+    private void CancelVoiceDownload(VoiceDownloadJob job) {
+      if (job == null || job != voiceDownloadJob || job.CancelRequested) return;
+      job.CancelRequested = true;
+      if (job.CancelButton != null) job.CancelButton.IsEnabled = false;
+      if (job.View != null) job.View.Report(new Dictionary<string, object> { { "phase", "cancel" }, { "message", "正在取消下载…" } });
+      job.Cancellation.Cancel();
+    }
+
+    private bool VoiceDownloadMatches(string model, bool voicePack) {
+      return voiceDownloadJob != null && voiceDownloadJob.VoicePack == voicePack &&
+        (voicePack || String.Equals(voiceDownloadJob.Model, model, StringComparison.Ordinal));
+    }
+
+    private void RefreshVoiceDownloadButtons() {
+      bool packDownloading = VoiceDownloadMatches(null, true);
+      bool background = voiceDownloadJob != null && voiceDownloadJob.Background;
+      if (voicePackDownloadButton != null) {
+        voicePackDownloadButton.Visibility = packDownloading ? Visibility.Collapsed : Visibility.Visible;
+        voicePackDownloadButton.IsEnabled = !Busy && Installed();
+      }
+      if (voicePackProgressButton != null) {
+        voicePackProgressButton.Visibility = packDownloading && background ? Visibility.Visible : Visibility.Collapsed;
+        voicePackProgressButton.IsEnabled = packDownloading && background;
+      }
+      if (refreshVoiceFinalizer != null) refreshVoiceFinalizer();
+    }
+
+    private void SetVoiceControlsEnabled(bool enabled) {
+      foreach (var control in voiceControls)
+        if (control != null) control.IsEnabled = enabled && Installed();
     }
 
     private static Ellipse VoiceStatusDot() {
@@ -232,7 +466,7 @@ namespace Mason {
         } finally { detecting = false; }
       }, 36, "secondary", null, false, 34);
       button.Padding = new Thickness(0);
-      button.Margin = new Thickness(0, 0, 5, 0);
+      if (ShowMobilePairingButton) button.Margin = new Thickness(0, 0, 5, 0);
       button.Content = indicator;
       var poll = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(1) };
       poll.Tick += delegate { if (!detecting) showState(waveInGetNumDevs() > 0); };
@@ -363,6 +597,7 @@ namespace Mason {
     private async Task<VoiceOptions> ChooseVoiceShortcut(VoiceOptions current) {
       var chosen = current;
       bool capturing = false;
+      VoiceSmtcMediaSession smtcCapture = null;
       var content = new StackPanel();
       var input = new TextBox {
         Text = current.Shortcut, IsReadOnly = true, Cursor = Cursors.Hand, FontSize = 16,
@@ -379,18 +614,33 @@ namespace Mason {
       field.Children.Add(surface);
       field.Children.Add(input);
       content.Children.Add(field);
-      const string editHint = "点击输入框后，直接按下快捷键。";
+      const string editHint = "支持F1-0、Ctrl/Alt组合键、单独左右Ctrl/Alt及耳机媒体键";
       var hint = Text(editHint, 13, "muted");
       hint.Margin = new Thickness(0, 9, 0, 0);
       content.Children.Add(hint);
+      Action finishCapture = null;
       Action startCapture = delegate {
+        if (smtcCapture != null) { smtcCapture.Dispose(); smtcCapture = null; }
         capturing = true;
         input.Text = "请按快捷键…";
         surface.Stroke = BrushOf("outline");
-        hint.Text = "可以直接按 Ctrl+F9 这类组合键。";
+        try {
+          smtcCapture = new VoiceSmtcMediaSession(delegate(int key) {
+            Dispatcher.BeginInvoke(new Action(delegate {
+              if (!capturing || !VoiceOptions.IsMediaKey(key)) return;
+              chosen = current.WithShortcut(key, 0);
+              finishCapture();
+            }));
+          });
+          smtcCapture.Start();
+        } catch {
+          if (smtcCapture != null) { smtcCapture.Dispose(); smtcCapture = null; }
+          hint.Text = "未能捕获耳机媒体键，请再试一次。";
+        }
       };
-      Action finishCapture = delegate {
+      finishCapture = delegate {
         capturing = false;
+        if (smtcCapture != null) { smtcCapture.Dispose(); smtcCapture = null; }
         input.Text = chosen.Shortcut;
         surface.Stroke = BrushOf("line");
         hint.Text = editHint;
@@ -400,39 +650,84 @@ namespace Mason {
         startCapture();
         args.Handled = true;
       };
-      input.LostKeyboardFocus += delegate { if (capturing) finishCapture(); };
       input.PreviewKeyDown += delegate(object sender, KeyEventArgs args) {
         var key = args.Key == Key.System ? args.SystemKey : args.Key;
         if (key == Key.Tab || key == Key.Escape) return;
-        args.Handled = true;
-        if (args.IsRepeat) return;
         if (!capturing) startCapture();
-        if (key == Key.LeftCtrl || key == Key.RightCtrl || key == Key.LeftAlt || key == Key.RightAlt ||
-            key == Key.LeftShift || key == Key.RightShift) return;
+        if (args.IsRepeat) { args.Handled = true; return; }
+        if (key == Key.LeftCtrl || key == Key.RightCtrl || key == Key.LeftAlt || key == Key.RightAlt) {
+          args.Handled = true;
+          return;
+        }
+        if (key == Key.LeftShift || key == Key.RightShift) {
+          args.Handled = true;
+          hint.Text = "Shift 可和其他键组合；单独 Shift 不支持。";
+          return;
+        }
         if (key == Key.Enter || key == Key.Space) return;
+        args.Handled = true;
         var next = MapVoiceShortcut(current, key, Keyboard.Modifiers);
         if (next == null) {
-          hint.Text = "可用 F 键，字母或数字需搭配 Ctrl 或 Alt。";
+          int virtualKey = KeyInterop.VirtualKeyFromKey(key);
+          hint.Text = VoiceOptions.IsTypingKey(virtualKey) && Keyboard.Modifiers == ModifierKeys.None
+            ? "单个字母和数字不能单独设为快捷键，请加 Ctrl 或 Alt。"
+            : "支持 F 键、Ctrl/Alt 组合键，以及单独左右 Ctrl/Alt。";
           return;
         }
         chosen = next;
         finishCapture();
       };
-      using (var edit = String.IsNullOrEmpty(rimeDir) || qaFolder != null ? null : VoiceOptions.OpenShortcutEditor(rimeDir)) {
-        bool accepted = await ShowModal("选择语音快捷键", content, true, null, "保存", "primary", 78, 360, input);
-        return accepted ? chosen : null;
+      bool accepted;
+      var ownerSource = PresentationSource.FromVisual(this) as HwndSource;
+      HwndSourceHook appCommandHook = delegate(IntPtr hwnd, int message, IntPtr wParam, IntPtr lParam, ref bool handled) {
+        if (!capturing || message != 0x0319) return IntPtr.Zero;
+        long packed = lParam.ToInt64();
+        int command = (int)((packed >> 16) & 0x07ff);
+        if (command == 0) command = (int)(packed & 0x07ff);
+        int key = VoiceKeyboardHook.MediaKeyFromAppCommand(command);
+        if (key == 0) return IntPtr.Zero;
+        chosen = current.WithShortcut(key, 0);
+        finishCapture();
+        handled = true;
+        return IntPtr.Zero;
+      };
+      if (ownerSource != null) ownerSource.AddHook(appCommandHook);
+      Action<int> captureBareModifier = delegate(int key) {
+        Dispatcher.BeginInvoke(new Action(delegate {
+          if (!capturing || !VoiceOptions.IsBareModifierKey(key)) return;
+          chosen = current.WithShortcut(key, 0);
+          finishCapture();
+        }));
+      };
+      try {
+        using (var edit = String.IsNullOrEmpty(rimeDir) || qaFolder != null ? null : VoiceOptions.OpenShortcutEditor(rimeDir)) {
+          using (var keyboard = new VoiceKeyboardHook(null, delegate(int key) {
+            if (!capturing || !VoiceOptions.IsMediaKey(key)) return;
+            chosen = current.WithShortcut(key, 0);
+            finishCapture();
+          }, 0, false, null, true, 0, captureBareModifier, true)) {
+            accepted = await ShowModal("选择语音快捷键", content, true, null, "保存", "primary", 78, 360, input);
+          }
+        }
+      } finally {
+        if (smtcCapture != null) { smtcCapture.Dispose(); smtcCapture = null; }
+        if (ownerSource != null) ownerSource.RemoveHook(appCommandHook);
       }
+      if (!accepted) return null;
+      return chosen;
     }
 
     private static VoiceOptions MapVoiceShortcut(VoiceOptions current, Key key, ModifierKeys pressed) {
       if ((pressed & ModifierKeys.Windows) != 0) return null;
       int virtualKey = KeyInterop.VirtualKeyFromKey(key);
+      if (VoiceOptions.IsBareModifierKey(virtualKey))
+        return current.WithShortcut(virtualKey, 0);
       uint modifiers = 0;
       if ((pressed & ModifierKeys.Control) != 0) modifiers |= VoiceOptions.Control;
       if ((pressed & ModifierKeys.Alt) != 0) modifiers |= VoiceOptions.Alt;
       if ((pressed & ModifierKeys.Shift) != 0) modifiers |= VoiceOptions.Shift;
       return VoiceOptions.IsShortcut(virtualKey, modifiers)
-        ? new VoiceOptions(current.Enabled, current.Trigger, virtualKey, modifiers) : null;
+        ? current.WithShortcut(virtualKey, modifiers) : null;
     }
   }
 }
